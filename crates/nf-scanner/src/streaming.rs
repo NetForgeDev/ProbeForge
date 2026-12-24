@@ -1,13 +1,38 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use nf_core::{ProbeContext, ProxyEngine, ScanEvent, ScanResult, Scorer};
+use nf_core::{ProbeContext, ProxyEngine, ScanEvent, ScanPhase, ScanProgress, ScanResult, Scorer};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 const STREAM_CHANNEL_CAPACITY: usize = 64;
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(1500);
+
+/// Thread-safe live counters shared between Stages 1–3 and the background Xray worker.
+#[derive(Debug, Default)]
+pub struct CoreLiveCounters {
+    pub submitted: AtomicUsize,
+    pub in_flight: AtomicUsize,
+    pub checked: AtomicUsize,
+    pub ok: AtomicUsize,
+    pub failed: AtomicUsize,
+}
+
+impl CoreLiveCounters {
+    /// Copies live core progress fields into a [`ScanProgress`] snapshot.
+    pub fn apply_to(&self, progress: &mut ScanProgress) {
+        let submitted = self.submitted.load(Ordering::Relaxed);
+        let in_flight = self.in_flight.load(Ordering::Relaxed);
+        let checked = self.checked.load(Ordering::Relaxed);
+        progress.core_in_flight = in_flight;
+        progress.core_checked = checked;
+        progress.core_ok = self.ok.load(Ordering::Relaxed);
+        progress.core_failed = self.failed.load(Ordering::Relaxed);
+        progress.core_queued = submitted.saturating_sub(checked).saturating_sub(in_flight);
+    }
+}
 
 /// Summary produced by the background streaming proxy-core verifier when drained.
 #[derive(Debug, Default)]
@@ -22,15 +47,18 @@ pub struct CoreStreamStats {
 pub struct StreamingCoreHandle {
     pub tx: mpsc::Sender<ScanResult>,
     pub join: JoinHandle<CoreStreamStats>,
+    pub counters: Arc<CoreLiveCounters>,
 }
 
 /// Spawns a bounded background verifier that drains Stage 3 hits into pooled Xray batches
-/// and emits updated `ResultBatch` events immediately so `Core: OK` rows appear live.
+/// and emits updated `Progress` and `ResultBatch` events immediately so `Core: OK` rows
+/// and Xray queue status appear live.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_core_verifier(
     engine: Arc<dyn ProxyEngine>,
     scorer: Arc<dyn Scorer>,
     ctx: ProbeContext,
+    started: Instant,
     batch_size: usize,
     stop_after_ok: usize,
     max_kept: usize,
@@ -38,6 +66,8 @@ pub fn spawn_core_verifier(
     event_tx: Option<mpsc::Sender<ScanEvent>>,
 ) -> StreamingCoreHandle {
     let (tx, mut rx) = mpsc::channel::<ScanResult>(STREAM_CHANNEL_CAPACITY);
+    let counters = Arc::new(CoreLiveCounters::default());
+    let worker_counters = counters.clone();
     let effective_batch = batch_size.max(1);
     let keep_cap = max_kept.max(10);
 
@@ -76,24 +106,33 @@ pub fn spawn_core_verifier(
                 continue;
             }
 
-            // Wait briefly to coalesce bursts into one Xray process when the channel is still active.
             if timed_flush && !should_flush && rx.is_empty() {
-                // Flush the partial batch immediately on timer tick.
+                // Flush partial batch immediately on timer tick.
             } else if !should_flush {
                 continue;
             }
 
             let take = pending.len().min(effective_batch);
             let mut batch: Vec<ScanResult> = pending.drain(..take).collect();
+            worker_counters
+                .in_flight
+                .store(batch.len(), Ordering::Relaxed);
+            emit_core_progress(&event_tx, &worker_counters, started, closed).await;
 
             match engine.verify_batch(&mut batch, &ctx).await {
                 Ok(()) => {
+                    worker_counters.in_flight.store(0, Ordering::Relaxed);
                     for item in &mut batch {
                         stats.total_checked = stats.total_checked.saturating_add(1);
+                        worker_counters.checked.fetch_add(1, Ordering::Relaxed);
                         if item.verified_by_core {
                             stats.total_ok = stats.total_ok.saturating_add(1);
-                        } else if stats.first_error.is_none() {
-                            stats.first_error = item.failure_reason.clone();
+                            worker_counters.ok.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            worker_counters.failed.fetch_add(1, Ordering::Relaxed);
+                            if stats.first_error.is_none() {
+                                stats.first_error = item.failure_reason.clone();
+                            }
                         }
                         item.score = scorer.score(item);
                     }
@@ -105,9 +144,9 @@ pub fn spawn_core_verifier(
                             })
                             .await;
                     }
+                    emit_core_progress(&event_tx, &worker_counters, started, closed).await;
 
                     stats.verified_results.extend(batch);
-                    // Keep only the top-scoring verified items in long continuous runs.
                     if stats.verified_results.len() > keep_cap.saturating_mul(2) {
                         stats
                             .verified_results
@@ -121,6 +160,13 @@ pub fn spawn_core_verifier(
                     }
                 }
                 Err(err) => {
+                    worker_counters.in_flight.store(0, Ordering::Relaxed);
+                    worker_counters
+                        .checked
+                        .fetch_add(batch.len(), Ordering::Relaxed);
+                    worker_counters
+                        .failed
+                        .fetch_add(batch.len(), Ordering::Relaxed);
                     if stats.first_error.is_none() {
                         stats.first_error = Some(err.to_string());
                     }
@@ -131,6 +177,7 @@ pub fn spawn_core_verifier(
                             })
                             .await;
                     }
+                    emit_core_progress(&event_tx, &worker_counters, started, closed).await;
                 }
             }
 
@@ -139,8 +186,30 @@ pub fn spawn_core_verifier(
             }
         }
 
+        worker_counters.in_flight.store(0, Ordering::Relaxed);
         stats
     });
 
-    StreamingCoreHandle { tx, join }
+    StreamingCoreHandle { tx, join, counters }
+}
+
+async fn emit_core_progress(
+    event_tx: &Option<mpsc::Sender<ScanEvent>>,
+    counters: &CoreLiveCounters,
+    started: Instant,
+    draining: bool,
+) {
+    if let Some(ref etx) = event_tx {
+        let mut progress = ScanProgress {
+            phase: Some(if draining {
+                ScanPhase::VerifyingCore
+            } else {
+                ScanPhase::Probing
+            }),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            ..ScanProgress::default()
+        };
+        counters.apply_to(&mut progress);
+        let _ = etx.try_send(ScanEvent::Progress(progress));
+    }
 }

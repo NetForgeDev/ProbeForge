@@ -61,6 +61,11 @@ const INITIAL_PROGRESS: ScanProgress = {
   in_flight: 0,
   current_concurrency: 0,
   elapsed_ms: 0,
+  core_queued: 0,
+  core_in_flight: 0,
+  core_checked: 0,
+  core_ok: 0,
+  core_failed: 0,
 };
 
 const ACTIVE_PHASES = new Set<ScanPhase>([
@@ -192,7 +197,19 @@ export function App() {
           setPhase(ev.phase);
           break;
         case "progress":
-          setProgress(ev);
+          setProgress((prev) =>
+            ev.total_candidates > 0
+              ? ev
+              : {
+                  ...prev,
+                  elapsed_ms: ev.elapsed_ms,
+                  core_queued: ev.core_queued ?? prev.core_queued,
+                  core_in_flight: ev.core_in_flight ?? prev.core_in_flight,
+                  core_checked: ev.core_checked ?? prev.core_checked,
+                  core_ok: ev.core_ok ?? prev.core_ok,
+                  core_failed: ev.core_failed ?? prev.core_failed,
+                },
+          );
           break;
         case "result_batch":
           setResults((prev) => mergeResults(prev, ev.results, maxKeptRef.current));
@@ -418,6 +435,59 @@ export function App() {
             />
           </div>
 
+          {(() => {
+            const coreQueued = progress.core_queued ?? 0;
+            const coreInFlight = progress.core_in_flight ?? 0;
+            const coreChecked = progress.core_checked ?? 0;
+            const coreOk = progress.core_ok ?? 0;
+            const coreFailed = progress.core_failed ?? 0;
+            const coreTotal = coreChecked + coreInFlight + coreQueued;
+            if (settings.mode !== "real_core" && coreTotal === 0) return null;
+            if (coreTotal === 0 && !running) return null;
+            const corePct = coreTotal > 0 ? Math.min(100, Math.round((coreChecked / coreTotal) * 100)) : 0;
+
+            return (
+              <div
+                className="flex items-center justify-between gap-3 border-b px-5 py-1.5 text-[11px]"
+                style={{ background: "var(--bg-panel)", borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex flex-wrap items-center gap-3 font-mono-num">
+                  <span className="font-sans font-semibold" style={{ color: "var(--text-secondary)" }}>
+                    {lang === "fa" ? "هسته Xray" : "Xray Pool"}
+                  </span>
+                  <span style={{ color: "var(--success)" }}>{coreOk} OK</span>
+                  <span style={{ color: "var(--danger)" }}>{coreFailed} Fail</span>
+                  <span className="inline-flex items-center gap-1" style={{ color: "var(--accent)" }}>
+                    {coreInFlight > 0 && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full animate-pulse"
+                        style={{ background: "var(--accent)" }}
+                      />
+                    )}
+                    {coreInFlight} {lang === "fa" ? "در حال تست" : "testing"}
+                  </span>
+                  <span style={{ color: "var(--text-muted)" }}>
+                    {coreQueued} {lang === "fa" ? "در صف" : "queued"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div
+                    className="h-1.5 w-28 overflow-hidden rounded-full"
+                    style={{ background: "var(--bg-elevated)" }}
+                  >
+                    <div
+                      className="h-full rounded-full transition-all duration-150"
+                      style={{ width: `${corePct}%`, background: "var(--success)" }}
+                    />
+                  </div>
+                  <span className="font-mono-num w-14 text-end" style={{ color: "var(--text-muted)" }}>
+                    {coreChecked}/{coreTotal}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+
           {warnings.length > 0 && (() => {
             const latest = warnings[0] ?? "";
             const lower = latest.toLowerCase();
@@ -562,7 +632,7 @@ export function App() {
                 {t(lang, "settingsDesc")}
               </p>
             </div>
-            <div className="grid max-w-xl grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid w-full max-w-5xl grid-cols-1 gap-4 lg:grid-cols-2">
               <section
                 className="flex flex-col gap-3 rounded-2xl p-4"
                 style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
@@ -586,7 +656,7 @@ export function App() {
                 </div>
               </section>
               <section
-                className="flex flex-col gap-3 rounded-2xl p-4 sm:col-span-2"
+                className="flex flex-col gap-3 rounded-2xl p-4"
                 style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
               >
                 <span className="text-xs font-semibold">{t(lang, "themeLabel")}</span>
@@ -617,7 +687,7 @@ export function App() {
               </section>
 
               <section
-                className="flex flex-col gap-3 rounded-2xl p-4 sm:col-span-2"
+                className="flex flex-col gap-3 rounded-2xl p-4"
                 style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -740,7 +810,7 @@ export function App() {
               </section>
 
               <section
-                className="flex flex-col gap-3 rounded-2xl p-4 sm:col-span-2"
+                className="flex flex-col gap-3 rounded-2xl p-4"
                 style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -751,7 +821,7 @@ export function App() {
                     className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    v1.1.0
+                    v1.1.1
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>

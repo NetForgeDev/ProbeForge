@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::limiter::AimdLimiter;
 use crate::scorer::WeightedScorer;
-use crate::streaming::spawn_core_verifier;
+use crate::streaming::{spawn_core_verifier, CoreLiveCounters, StreamingCoreHandle};
 
 const EVENT_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 const EVENT_BATCH_LIMIT: usize = 16;
@@ -119,6 +119,7 @@ impl ScanOrchestrator {
                 engine,
                 self.scorer.clone(),
                 core_ctx,
+                started,
                 self.settings.core.pool_batch_size,
                 self.settings.stop_after_n,
                 max_kept,
@@ -127,6 +128,7 @@ impl ScanOrchestrator {
             )
         });
         let core_tx = core_handle.as_ref().map(|h| h.tx.clone());
+        let core_counters = core_handle.as_ref().map(|h| h.counters.clone());
         let core_submit_limit = if continuous {
             usize::MAX
         } else {
@@ -213,6 +215,7 @@ impl ScanOrchestrator {
                     started,
                     &event_tx,
                     &core_tx,
+                    &core_counters,
                     &mut core_submitted,
                     core_submit_limit,
                 )
@@ -246,10 +249,15 @@ impl ScanOrchestrator {
             }
         }
 
-        // Drop sender so the background Xray worker flushes its final partial batch and finishes.
+        // Drop ALL senders (both clone and handle.tx) so the worker drains its final batch instead of deadlocking.
         drop(core_tx);
-        if let Some(handle) = core_handle {
-            if !passed.is_empty() && !cancel.is_cancelled() {
+        if let Some(StreamingCoreHandle { tx, join, counters }) = core_handle {
+            drop(tx);
+            let remaining = counters
+                .submitted
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .saturating_sub(counters.checked.load(std::sync::atomic::Ordering::Relaxed));
+            if remaining > 0 && !cancel.is_cancelled() {
                 emit_event(
                     &event_tx,
                     ScanEvent::PhaseChanged {
@@ -258,7 +266,7 @@ impl ScanOrchestrator {
                 )
                 .await;
             }
-            if let Ok(stats) = handle.join.await {
+            if let Ok(stats) = join.await {
                 if !stats.verified_results.is_empty() {
                     merge_verified_into(&mut passed, stats.verified_results);
                 }
@@ -353,6 +361,7 @@ impl ScanOrchestrator {
         started: Instant,
         event_tx: &Option<mpsc::Sender<ScanEvent>>,
         core_tx: &Option<mpsc::Sender<ScanResult>>,
+        core_counters: &Option<Arc<CoreLiveCounters>>,
         core_submitted: &mut usize,
         core_submit_limit: usize,
     ) -> CoreResult<Vec<ScanResult>> {
@@ -498,9 +507,12 @@ impl ScanOrchestrator {
                 }
                 res.score = self.scorer.score(&res);
                 if let Some(ref tx) = core_tx {
-                    if *core_submitted < core_submit_limit {
-                        let _ = tx.try_send(res.clone());
+                    if *core_submitted < core_submit_limit && tx.try_send(res.clone()).is_ok() {
                         *core_submitted = core_submitted.saturating_add(1);
+                        if let Some(ref c) = core_counters {
+                            c.submitted
+                                .store(*core_submitted, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                 }
                 passed.push(res.clone());
@@ -541,42 +553,42 @@ impl ScanOrchestrator {
             if pending_batch.len() >= EVENT_BATCH_LIMIT
                 || last_flush.elapsed() >= EVENT_FLUSH_INTERVAL
             {
-                flush_updates(
-                    event_tx,
-                    &mut pending_batch,
-                    ScanProgress {
-                        phase: Some(ScanPhase::Probing),
-                        active_stage: None,
-                        total_candidates: total,
-                        processed,
-                        passed: passed.len(),
-                        rejected,
-                        in_flight: join_set.len(),
-                        current_concurrency: limiter.current(),
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                    },
-                )
-                .await;
+                let mut prog = ScanProgress {
+                    phase: Some(ScanPhase::Probing),
+                    active_stage: None,
+                    total_candidates: total,
+                    processed,
+                    passed: passed.len(),
+                    rejected,
+                    in_flight: join_set.len(),
+                    current_concurrency: limiter.current(),
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    ..ScanProgress::default()
+                };
+                if let Some(ref c) = core_counters {
+                    c.apply_to(&mut prog);
+                }
+                flush_updates(event_tx, &mut pending_batch, prog).await;
                 last_flush = Instant::now();
             }
         }
 
-        flush_updates(
-            event_tx,
-            &mut pending_batch,
-            ScanProgress {
-                phase: Some(ScanPhase::Probing),
-                active_stage: None,
-                total_candidates: total,
-                processed,
-                passed: passed.len(),
-                rejected,
-                in_flight: 0,
-                current_concurrency: limiter.current(),
-                elapsed_ms: started.elapsed().as_millis() as u64,
-            },
-        )
-        .await;
+        let mut final_prog = ScanProgress {
+            phase: Some(ScanPhase::Probing),
+            active_stage: None,
+            total_candidates: total,
+            processed,
+            passed: passed.len(),
+            rejected,
+            in_flight: 0,
+            current_concurrency: limiter.current(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            ..ScanProgress::default()
+        };
+        if let Some(ref c) = core_counters {
+            c.apply_to(&mut final_prog);
+        }
+        flush_updates(event_tx, &mut pending_batch, final_prog).await;
         if passed.is_empty() && !failure_reasons.is_empty() {
             let mut ranked: Vec<(String, usize)> = failure_reasons.into_iter().collect();
             ranked.sort_by_key(|a| std::cmp::Reverse(a.1));

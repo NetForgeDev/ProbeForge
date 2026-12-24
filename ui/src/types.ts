@@ -158,6 +158,11 @@ export interface ScanProgress {
   in_flight: number;
   current_concurrency: number;
   elapsed_ms: number;
+  core_queued?: number;
+  core_in_flight?: number;
+  core_checked?: number;
+  core_ok?: number;
+  core_failed?: number;
 }
 
 export type ScanEvent =

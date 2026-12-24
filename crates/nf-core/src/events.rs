@@ -30,6 +30,16 @@ pub struct ScanProgress {
     pub in_flight: usize,
     pub current_concurrency: usize,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub core_queued: usize,
+    #[serde(default)]
+    pub core_in_flight: usize,
+    #[serde(default)]
+    pub core_checked: usize,
+    #[serde(default)]
+    pub core_ok: usize,
+    #[serde(default)]
+    pub core_failed: usize,
 }
 
 /// Typed event stream emitted by the scanner orchestrator.

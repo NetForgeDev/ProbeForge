@@ -3,6 +3,14 @@
 All notable changes to **ProbeForge** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-24
+
+### Fixed
+- **`Verifying Core` deadlock:** Properly dropped `StreamingCoreHandle::tx` (not only its clone) before awaiting `join` so the background Xray worker always drains its final batch, transitions cleanly to `Completed`, and persists results to SQLite history.
+
+### Added
+- **Live Xray Pool progress strip:** Added `#[serde(default)]` atomic counters (`core_queued`, `core_in_flight`, `core_checked`, `core_ok`, `core_failed`) to `ScanProgress` and a compact live progress bar below the KPI strip showing exactly how many candidates are testing, queued, passed (`OK`), and failed (`Fail`).
+
 ## [1.1.0] - 2026-12-24
 
 ### Added

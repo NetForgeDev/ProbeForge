@@ -4,6 +4,8 @@ import {
   Download,
   ArrowUpCircle,
   ExternalLink,
+  CheckCircle2,
+  Info,
   RefreshCw,
   Languages,
   Moon,
@@ -113,6 +115,7 @@ export function App() {
   const [coreInfo, setCoreInfo] = useState<InstalledCoreInfo | null>(null);
   const [downloadingCore, setDownloadingCore] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [showAllLogs, setShowAllLogs] = useState(false);
 
   const running = ACTIVE_PHASES.has(phase);
 
@@ -412,35 +415,92 @@ export function App() {
             />
           </div>
 
-          {warnings.length > 0 && (
-            <div
-              className="flex items-start justify-between gap-3 border-b px-5 py-2.5 text-xs"
-              style={{
-                background: "var(--warning-soft)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--warning)",
-              }}
-            >
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <div className="flex flex-col gap-0.5">
-                  <span className="font-semibold">{t(lang, "warnings")}</span>
-                  {warnings.map((w, i) => (
-                    <span key={i} className="font-mono-num text-[11px] opacity-90">
-                      {w}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setWarnings([])}
-                className="rounded p-0.5 cursor-pointer"
+          {warnings.length > 0 && (() => {
+            const latest = warnings[0] ?? "";
+            const lower = latest.toLowerCase();
+            const isSuccess =
+              lower.startsWith("real-core verification:") && !lower.includes("0/");
+            const isInfo =
+              isSuccess ||
+              lower.startsWith("auto-selected") ||
+              lower.startsWith("expanded ") ||
+              lower.startsWith("stopped early");
+            const isError =
+              lower.includes("error") && !isSuccess ||
+              lower.includes("exited early") ||
+              lower.includes("failed:");
+            const fg = isSuccess
+              ? "var(--success)"
+              : isError
+                ? "var(--danger)"
+                : isInfo
+                  ? "var(--text-secondary)"
+                  : "var(--warning)";
+            const bg = isSuccess
+              ? "var(--success-soft)"
+              : isError
+                ? "var(--danger-soft)"
+                : isInfo
+                  ? "var(--bg-elevated)"
+                  : "var(--warning-soft)";
+            const StatusIcon = isSuccess
+              ? CheckCircle2
+              : isError
+                ? AlertTriangle
+                : isInfo
+                  ? Info
+                  : AlertTriangle;
+
+            return (
+              <div
+                className="flex flex-col border-b text-[11px]"
+                style={{ background: bg, borderColor: "var(--border-subtle)", color: fg }}
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+                <div className="flex items-center justify-between gap-2 px-5 py-1.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <StatusIcon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="font-mono-num truncate" title={latest}>
+                      {latest}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {warnings.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllLogs((v) => !v)}
+                        className="rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer"
+                        style={{ background: "rgba(255,255,255,0.08)" }}
+                      >
+                        {showAllLogs ? "−" : `+${warnings.length - 1}`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWarnings([]);
+                        setShowAllLogs(false);
+                      }}
+                      className="rounded p-0.5 cursor-pointer opacity-75 hover:opacity-100"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+                {showAllLogs && warnings.length > 1 && (
+                  <div
+                    className="flex flex-col gap-0.5 border-t px-5 py-1.5 font-mono-num opacity-85"
+                    style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                  >
+                    {warnings.slice(1).map((w, i) => (
+                      <span key={i} className="truncate" title={w}>
+                        {w}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
               <ResultsTable lang={lang} phase={phase} results={results} />
             </main>
@@ -688,7 +748,7 @@ export function App() {
                     className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    v1.0.1
+                    v1.0.2
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>

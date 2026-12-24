@@ -1,11 +1,11 @@
 import {
-  CheckCircle2,
+  CheckCircle2, ClipboardPaste,
   Code2,
   Download,
   FlaskConical,
   Loader2,
   RotateCcw,
-  Shield,
+  Shield, Trash2,
   XCircle,
 } from "lucide-react";
 import { useState } from "react";
@@ -144,20 +144,48 @@ export function CoreManagerView({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold">{t(lang, "testUri")}</span>
-          <button
-            type="button"
-            onClick={handleConvertUri}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-            style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-          >
-            <Code2 className="h-3.5 w-3.5" />
-            <span>{t(lang, "convertUriToJson")}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const text = await navigator.clipboard.readText();
+                  if (text.trim()) updateCore({ test_uri: text.trim() });
+                } catch {
+                  // Ignore clipboard permission errors.
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" />
+              <span>{lang === "fa" ? "پیست" : "Paste"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={!settings.core.test_uri}
+              onClick={() => updateCore({ test_uri: null })}
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
+              style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{lang === "fa" ? "پاک" : "Clear"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleConvertUri}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              <span>{t(lang, "convertUriToJson")}</span>
+            </button>
+          </div>
         </div>
         <textarea
-          rows={2}
+          rows={5}
           placeholder="vless://... | vmess://... | trojan://..."
-          className="pf-input font-mono-num resize-y text-[11px]"
+          className="pf-input pf-scroll font-mono-num resize-y text-[11px] leading-relaxed"
           value={settings.core.test_uri ?? ""}
           onChange={(e) => updateCore({ test_uri: e.target.value || null })}
         />
@@ -174,7 +202,23 @@ export function CoreManagerView({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const text = await navigator.clipboard.readText();
+                  if (text.trim()) updateCore({ raw_outbound_json: text.trim() });
+                } catch {
+                  // Ignore clipboard permission errors.
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" />
+              <span>{lang === "fa" ? "پیست" : "Paste"}</span>
+            </button>
             {hasRaw && (
               <button
                 type="button"
@@ -183,7 +227,7 @@ export function CoreManagerView({
                   setFeedback(null);
                 }}
                 className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
-                style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>{t(lang, "clearRawJson")}</span>

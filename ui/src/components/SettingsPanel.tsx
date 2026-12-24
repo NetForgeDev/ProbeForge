@@ -1,9 +1,9 @@
 import {
-  CheckCircle2,
+  CheckCircle2, ClipboardPaste,
   Download,
   Globe,
   Loader2,
-  RotateCcw,
+  RotateCcw, Trash2,
   Shield,
   SlidersHorizontal,
 } from "lucide-react";
@@ -562,11 +562,44 @@ export function SettingsPanel({
               <span>{downloadingCore ? t(lang, "downloadingCore") : t(lang, "downloadCore")}</span>
             </button>
 
-            <label className="flex flex-col gap-1 text-xs">
-              <span style={{ color: "var(--text-secondary)" }}>{t(lang, "testUri")}</span>
+            <div className="flex flex-col gap-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span style={{ color: "var(--text-secondary)" }}>{t(lang, "testUri")}</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={async () => {
+                      try {
+                        const text = await navigator.clipboard.readText();
+                        if (text.trim()) updateCore({ test_uri: text.trim() });
+                      } catch {
+                        // Ignore clipboard permission errors.
+                      }
+                    }}
+                    title="Paste"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                    style={{ background: "var(--bg-panel)", color: "var(--text-secondary)" }}
+                  >
+                    <ClipboardPaste className="h-3 w-3" />
+                    <span>{lang === "fa" ? "پیست" : "Paste"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled || !settings.core.test_uri}
+                    onClick={() => updateCore({ test_uri: null })}
+                    title="Clear"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium cursor-pointer disabled:opacity-40"
+                    style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>{lang === "fa" ? "پاک" : "Clear"}</span>
+                  </button>
+                </div>
+              </div>
               {settings.core.raw_outbound_json?.trim() && (
                 <span
-                  className="mb-1 inline-flex w-fit rounded-full px-2 py-0.5 text-[10px] font-medium"
+                  className="inline-flex w-fit rounded-full px-2 py-0.5 text-[10px] font-medium"
                   style={{ background: "var(--success-soft)", color: "var(--success)" }}
                 >
                   {t(lang, "rawJsonActive")}
@@ -580,7 +613,7 @@ export function SettingsPanel({
                 value={settings.core.test_uri ?? ""}
                 onChange={(e) => updateCore({ test_uri: e.target.value || null })}
               />
-            </label>
+            </div>
 
             <div className="grid grid-cols-2 items-end gap-2.5">
               <label className="flex flex-col gap-1 text-xs" title="e.g. merge, oob, or raw JSON">

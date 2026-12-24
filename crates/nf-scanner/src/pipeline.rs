@@ -118,35 +118,7 @@ impl ScanOrchestrator {
 
         self.score_and_sort(&mut passed);
 
-        // Stage 4: Real-core verification for top candidates when configured.
-        if self.settings.mode == ScanMode::RealCore {
-            if let Some(ref engine) = self.engine {
-                if !passed.is_empty() {
-                    emit_event(
-                        &event_tx,
-                        ScanEvent::PhaseChanged {
-                            phase: ScanPhase::VerifyingCore,
-                        },
-                    )
-                    .await;
-                    let verify_count = self.settings.core.top_candidates.min(passed.len());
-                    engine
-                        .verify_batch(&mut passed[..verify_count], &ctx)
-                        .await?;
-                    self.score_and_sort(&mut passed);
-                }
-            } else {
-                emit_event(
-                    &event_tx,
-                    ScanEvent::Warning {
-                        message: "real_core mode requested without a registered ProxyEngine; keeping config-less results".to_string(),
-                    },
-                )
-                .await;
-            }
-        }
-
-        // Stage 5: Optional drift recheck to drop transient lucky bursts.
+        // Run drift recheck BEFORE real-core verification so recheck never wipes core metrics.
         if self.settings.recheck_top_n > 0
             && self.settings.recheck_delay_secs > 0
             && !passed.is_empty()
@@ -162,6 +134,52 @@ impl ScanOrchestrator {
             self.score_and_sort(&mut passed);
         }
 
+        // Stage 4: Real-core verification for top candidates when configured.
+        if self.settings.mode == ScanMode::RealCore {
+            if let Some(ref engine) = self.engine {
+                if !passed.is_empty() {
+                    emit_event(
+                        &event_tx,
+                        ScanEvent::PhaseChanged {
+                            phase: ScanPhase::VerifyingCore,
+                        },
+                    )
+                    .await;
+                    let verify_count = self.settings.core.top_candidates.min(passed.len());
+                    engine
+                        .verify_batch(&mut passed[..verify_count], &ctx)
+                        .await?;
+                    let core_ok = passed[..verify_count]
+                        .iter()
+                        .filter(|r| r.verified_by_core)
+                        .count();
+                    let first_err = passed[..verify_count]
+                        .iter()
+                        .find_map(|r| r.failure_reason.as_deref())
+                        .map(|e| format!(" | sample error: {e}"))
+                        .unwrap_or_default();
+                    emit_event(
+                        &event_tx,
+                        ScanEvent::Warning {
+                            message: format!(
+                                "Real-core verification: {core_ok}/{verify_count} passed{first_err}"
+                            ),
+                        },
+                    )
+                    .await;
+                    self.score_and_sort(&mut passed);
+                }
+            } else {
+                emit_event(
+                    &event_tx,
+                    ScanEvent::Warning {
+                        message: "real_core mode requested without a registered ProxyEngine; keeping config-less results".to_string(),
+                    },
+                )
+                .await;
+            }
+        }
+
         emit_event(
             &event_tx,
             ScanEvent::PhaseChanged {
@@ -170,6 +188,17 @@ impl ScanOrchestrator {
         )
         .await;
         self.score_and_sort(&mut passed);
+
+        // Emit the final updated batch so UI replaces stale pre-core rows with verified results.
+        if !passed.is_empty() {
+            emit_event(
+                &event_tx,
+                ScanEvent::ResultBatch {
+                    results: passed.clone(),
+                },
+            )
+            .await;
+        }
 
         let elapsed_ms = started.elapsed().as_millis() as u64;
         emit_event(

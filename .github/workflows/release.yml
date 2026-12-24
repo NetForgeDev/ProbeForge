@@ -36,7 +36,7 @@ jobs:
             portable_bin: ""
             portable_asset: ""
             optional: false
-          - platform: macos-latest
+          - platform: macos-15-intel
             args: --target aarch64-apple-darwin
             cli_target: aarch64-apple-darwin
             cli_bin: probeforge

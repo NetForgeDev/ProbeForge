@@ -196,63 +196,45 @@ pub fn build_outbound(ep: &ProxyEndpoint, tag: &str, ctx: &ProbeContext) -> Core
     }))
 }
 
+// Xray-core v26.x uses simplified flat outbound settings (address/port/id|password).
 fn build_vless_settings(ep: &ProxyEndpoint) -> Value {
-    let mut user = Map::new();
-    user.insert("id".to_string(), Value::String(ep.id.clone()));
+    let mut settings = Map::new();
+    settings.insert("address".to_string(), Value::String(ep.address.clone()));
+    settings.insert("port".to_string(), Value::from(ep.port));
+    settings.insert("id".to_string(), Value::String(ep.id.clone()));
     let enc = ep
         .extra_params
         .get("encryption")
         .map(String::as_str)
         .unwrap_or("none");
-    user.insert("encryption".to_string(), Value::String(enc.to_string()));
+    settings.insert("encryption".to_string(), Value::String(enc.to_string()));
     if let Some(flow) = ep.extra_params.get("flow").filter(|f| !f.is_empty()) {
-        user.insert("flow".to_string(), Value::String(flow.clone()));
+        settings.insert("flow".to_string(), Value::String(flow.clone()));
     }
-
-    json!({
-        "vnext": [{
-            "address": ep.address,
-            "port": ep.port,
-            "users": [Value::Object(user)]
-        }]
-    })
+    Value::Object(settings)
 }
 
 fn build_vmess_settings(ep: &ProxyEndpoint) -> Value {
-    let aid = ep
-        .extra_json
-        .get("aid")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
-        .unwrap_or(0);
     let security = ep
         .extra_json
         .get("scy")
         .and_then(Value::as_str)
         .unwrap_or("auto");
 
+    // `alterId` was removed in Xray-core v26 (AEAD-only VMess).
     json!({
-        "vnext": [{
-            "address": ep.address,
-            "port": ep.port,
-            "users": [{
-                "id": ep.id,
-                "alterId": aid,
-                "security": security
-            }]
-        }]
+        "address": ep.address,
+        "port": ep.port,
+        "id": ep.id,
+        "security": security
     })
 }
 
 fn build_trojan_settings(ep: &ProxyEndpoint) -> Value {
     json!({
-        "servers": [{
-            "address": ep.address,
-            "port": ep.port,
-            "password": ep.id
-        }]
+        "address": ep.address,
+        "port": ep.port,
+        "password": ep.id
     })
 }
 
@@ -283,8 +265,21 @@ fn build_stream_settings(ep: &ProxyEndpoint, ctx: &ProbeContext) -> CoreResult<V
             if let Some(ref path) = ep.path {
                 ws.insert("path".to_string(), Value::String(path.clone()));
             }
+            let mut headers = Map::new();
+            if let Some(raw_headers) = ep.extra_params.get("headers") {
+                let mut parts = raw_headers.split('|');
+                while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+                    let key = k.trim();
+                    if !key.is_empty() {
+                        headers.insert(key.to_string(), Value::String(v.trim().to_string()));
+                    }
+                }
+            }
             if let Some(ref host) = ep.host {
-                ws.insert("headers".to_string(), json!({ "Host": host }));
+                headers.insert("Host".to_string(), Value::String(host.clone()));
+            }
+            if !headers.is_empty() {
+                ws.insert("headers".to_string(), Value::Object(headers));
             }
             stream.insert("wsSettings".to_string(), Value::Object(ws));
         }
@@ -494,6 +489,33 @@ mod tests {
             "example.org"
         );
         assert_eq!(out["streamSettings"]["customFutureField"]["enabled"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn builds_flat_trojan_v26_settings_and_pipe_headers() -> CoreResult<()> {
+        let uri = "trojan://secret+key=@104.25.117.219:2053?security=tls&sni=sni.example.org&type=ws&host=host.example.org&path=%2Fws&headers=Cache-Control%7Cno-cache%7CPragma%7Cno-cache#T";
+        let ep = ProxyEndpoint::parse(uri)?;
+        let slots = [PoolSlot {
+            index: 0,
+            local_port: 26000,
+            ip: IpAddr::V4(Ipv4Addr::new(104, 16, 33, 3)),
+            remote_port: 2053,
+        }];
+        let cfg = build_pooled_config(&ep, &slots, &ProbeContext::default())?;
+        let out = &cfg["outbounds"][0];
+        assert_eq!(out["settings"]["address"], "104.16.33.3");
+        assert_eq!(out["settings"]["port"], 2053);
+        assert_eq!(out["settings"]["password"], "secret+key=");
+        assert!(out["settings"].get("servers").is_none());
+        assert_eq!(
+            out["streamSettings"]["wsSettings"]["headers"]["Cache-Control"],
+            "no-cache"
+        );
+        assert_eq!(
+            out["streamSettings"]["wsSettings"]["headers"]["Host"],
+            "host.example.org"
+        );
         Ok(())
     }
 }

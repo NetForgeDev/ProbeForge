@@ -149,7 +149,7 @@ impl ProxyEngine for XrayPatternihaEngine {
                 .args(["run", "-c"])
                 .arg(&cfg_path)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
@@ -241,16 +241,32 @@ fn unique_config_path(batch_idx: usize) -> PathBuf {
     std::env::temp_dir().join(format!("probeforge-xray-{pid}-{batch_idx}-{nanos}.json"))
 }
 
-async fn read_child_stderr(child: &mut tokio::process::Child) -> String {
-    let Some(mut stderr) = child.stderr.take() else {
-        return String::new();
-    };
-    let mut buf = Vec::with_capacity(2048);
-    let _ = tokio::time::timeout(Duration::from_millis(400), async {
-        let _ = (&mut stderr).take(4096).read_to_end(&mut buf).await;
-    })
-    .await;
-    String::from_utf8_lossy(&buf).trim().to_string()
+// Xray-core writes fatal config errors (exit code 23) to stdout, not only stderr.
+async fn read_child_output(child: &mut tokio::process::Child) -> String {
+    let mut parts = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut buf = Vec::with_capacity(2048);
+        let _ = tokio::time::timeout(Duration::from_millis(400), async {
+            let _ = (&mut stdout).take(4096).read_to_end(&mut buf).await;
+        })
+        .await;
+        let text = String::from_utf8_lossy(&buf).trim().to_string();
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut buf = Vec::with_capacity(2048);
+        let _ = tokio::time::timeout(Duration::from_millis(400), async {
+            let _ = (&mut stderr).take(4096).read_to_end(&mut buf).await;
+        })
+        .await;
+        let text = String::from_utf8_lossy(&buf).trim().to_string();
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
+    parts.join(" | ")
 }
 
 async fn wait_for_port(
@@ -266,7 +282,7 @@ async fn wait_for_port(
             return Err(CoreError::Cancelled);
         }
         if let Ok(Some(status)) = child.try_wait() {
-            let detail = read_child_stderr(child).await;
+            let detail = read_child_output(child).await;
             let msg = if detail.is_empty() {
                 format!("Xray exited early with status {status}")
             } else {
@@ -278,7 +294,7 @@ async fn wait_for_port(
             return Ok(());
         }
         if Instant::now() >= deadline {
-            let detail = read_child_stderr(child).await;
+            let detail = read_child_output(child).await;
             let msg = if detail.is_empty() {
                 format!(
                     "Xray inbound on 127.0.0.1:{port} did not become ready within {} ms",

@@ -10,6 +10,7 @@ interface ResultsTableProps {
 }
 
 type SortKey = "score" | "rtt" | "jitter" | "dl" | "ul";
+type StatusFilter = "all" | "core" | "l4";
 
 function pickRtt(r: ScanResult): number | null {
   const m = r.metrics;
@@ -37,17 +38,31 @@ function scoreColor(score: number): string {
 export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("score");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [popFilter, setPopFilter] = useState<string>("");
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
+
+  const availablePops = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of results) {
+      const p = r.metrics.edge?.pop_code;
+      if (p) set.add(p);
+    }
+    return [...set].sort();
+  }, [results]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const base = q
-      ? results.filter(
-          (r) =>
-            r.candidate.ip.toLowerCase().includes(q) ||
-            (r.metrics.edge?.pop_code ?? "").toLowerCase().includes(q),
-        )
-      : results;
+    const base = results.filter((r) => {
+      if (statusFilter === "core" && !r.verified_by_core) return false;
+      if (statusFilter === "l4" && !r.candidate.tags.includes("l4_only")) return false;
+      if (popFilter && r.metrics.edge?.pop_code !== popFilter) return false;
+      if (!q) return true;
+      return (
+        r.candidate.ip.toLowerCase().includes(q) ||
+        (r.metrics.edge?.pop_code ?? "").toLowerCase().includes(q)
+      );
+    });
 
     return [...base].sort((a, b) => {
       if (sortKey === "score") return b.score - a.score;
@@ -57,7 +72,7 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
       if (sortKey === "dl") return (pickDl(b) ?? -1) - (pickDl(a) ?? -1);
       return (pickUl(b) ?? -1) - (pickUl(a) ?? -1);
     });
-  }, [query, results, sortKey]);
+  }, [popFilter, query, results, sortKey, statusFilter]);
 
   const handleCopy = async (ip: string) => {
     await navigator.clipboard.writeText(ip);
@@ -101,8 +116,8 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between gap-3 px-5 py-3">
-        <div className="relative max-w-sm flex-1">
+      <div className="flex flex-wrap items-center gap-2.5 px-5 py-3">
+        <div className="relative min-w-[200px] max-w-xs flex-1">
           <Search
             className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 start-3"
             style={{ color: "var(--text-muted)" }}
@@ -115,7 +130,52 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <span className="font-mono-num shrink-0 text-xs" style={{ color: "var(--text-muted)" }}>
+
+        <div
+          className="flex items-center gap-1 rounded-lg p-0.5"
+          style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+        >
+          {(
+            [
+              ["all", lang === "fa" ? "همه" : "All"],
+              ["core", "Core OK"],
+              ["l4", "L4"],
+            ] as [StatusFilter, string][]
+          ).map(([id, label]) => {
+            const active = statusFilter === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setStatusFilter(id)}
+                className="rounded-md px-2.5 py-1 text-[11px] font-medium transition cursor-pointer"
+                style={{
+                  background: active ? "var(--accent-soft)" : "transparent",
+                  color: active ? "var(--accent)" : "var(--text-muted)",
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        {availablePops.length > 0 && (
+          <select
+            className="pf-input w-auto min-w-[100px] text-[11px]"
+            value={popFilter}
+            onChange={(e) => setPopFilter(e.target.value)}
+          >
+            <option value="">{lang === "fa" ? "همه PoPها" : "All PoPs"}</option>
+            {availablePops.map((pop) => (
+              <option key={pop} value={pop}>
+                {pop}
+              </option>
+            ))}
+          </select>
+        )}
+
+        <span className="font-mono-num ms-auto shrink-0 text-xs" style={{ color: "var(--text-muted)" }}>
           {filtered.length} / {results.length}
         </span>
       </div>
@@ -206,6 +266,14 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
                         style={{ background: "var(--success-soft)", color: "var(--success)" }}
                       >
                         OK
+                      </span>
+                    ) : res.failure_reason ? (
+                      <span
+                        title={res.failure_reason}
+                        className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                        style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
+                      >
+                        Fail
                       </span>
                     ) : res.candidate.tags.includes("l4_only") ? (
                       <span

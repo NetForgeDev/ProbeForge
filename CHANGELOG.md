@@ -3,6 +3,22 @@
 All notable changes to **ProbeForge** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12-24
+
+### Fixed
+- **Xray-core v26.x flat outbound format:** Emit simplified flat `address`/`port`/`id|password` settings for `VLESS`, `VMess` (without deprecated `alterId`), and `Trojan`, and parse `fm` (`finalmask`) and pipe-delimited `wsSettings.headers`.
+- **Trojan URI password decoding:** Percent-decode RFC 3986 `%XX` sequences (such as `%3D` → `=`) in URI usernames while preserving literal `+` characters.
+- **Stage 4 Real-Core results sync:** Run drift recheck before real-core verification, emit the final verified `ResultBatch` to the UI, and log a concise summary (`X/Y passed`).
+- **Xray startup error reporting:** Capture both `stdout` and `stderr` (since Xray writes fatal exit-23 config errors to `stdout`).
+
+### Added
+- **Results quick filters:** Added `All` / `Core OK` / `L4` status pills and dynamic PoP dropdown across from the search input.
+- **URI & JSON convenience actions:** Added `Paste` and `Clear` buttons on `Test URI` and `Raw Outbound JSON` inputs, and enlarged the `Test URI` editor inside Core Manager.
+
+### Changed
+- **Compact status strip:** Replaced the bulky orange Diagnostics banner with a slim, severity-aware 1-line status bar with expandable history (`+N`).
+- **macOS release runner:** Switched from `macos-latest` to `macos-15-intel` (cross-compiling `aarch64-apple-darwin`) to reduce runner queue timeouts.
+
 ## [1.0.1] - 2026-12-24
 
 ### Fixed

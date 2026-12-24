@@ -1,0 +1,728 @@
+import {
+  Activity,
+  AlertTriangle,
+  Download,
+  ArrowUpCircle,
+  ExternalLink,
+  RefreshCw,
+  Languages,
+  Moon,
+  Play,
+  Square,
+  Sun,
+  X,
+  Zap,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  cancelScan,
+  downloadXrayCore,
+  getInstalledCore,
+  onScanEvent,
+  startScan,
+} from "./api";
+import {
+  checkAppUpdate,
+  downloadAppUpdate,
+  openExternalUrl,
+  type AppUpdateInfo,
+} from "./api";
+import { ExportModal } from "./components/ExportModal";
+import { AppRail } from "./components/AppRail";
+import { CoreManagerView } from "./components/CoreManagerView";
+import { HistoryView } from "./components/HistoryView";
+import { ResultsTable } from "./components/ResultsTable";
+import { SettingsPanel } from "./components/SettingsPanel";
+import { isRtl, phaseLabel, t } from "./i18n";
+import {
+  DEFAULT_SETTINGS,
+  type InstalledCoreInfo,
+  APP_THEMES,
+  type AppSection,
+  type Lang,
+  type ScanEvent,
+  type ScanPhase,
+  type ScanProgress,
+  type ScanResult,
+  type ScanSettings,
+  type Theme,
+} from "./types";
+
+const INITIAL_PROGRESS: ScanProgress = {
+  phase: "idle",
+  active_stage: null,
+  total_candidates: 0,
+  processed: 0,
+  passed: 0,
+  rejected: 0,
+  in_flight: 0,
+  current_concurrency: 0,
+  elapsed_ms: 0,
+};
+
+const ACTIVE_PHASES = new Set<ScanPhase>([
+  "calibrating",
+  "generating_targets",
+  "probing",
+  "verifying_core",
+  "rechecking",
+  "scoring",
+]);
+
+function mergeResults(prev: ScanResult[], batch: ScanResult[]): ScanResult[] {
+  const map = new Map<string, ScanResult>();
+  for (const r of prev) map.set(`${r.candidate.ip}:${r.candidate.port}`, r);
+  for (const r of batch) map.set(`${r.candidate.ip}:${r.candidate.port}`, r);
+  return [...map.values()].sort((a, b) => b.score - a.score);
+}
+
+export function App() {
+  const [lang, setLang] = useState<Lang>(() =>
+    localStorage.getItem("pf_lang") === "fa" ? "fa" : "en",
+  );
+  const [section, setSection] = useState<AppSection>("edge");
+  const [theme, setTheme] = useState<Theme>(() => {
+    const saved = localStorage.getItem("pf_theme") as Theme | null;
+    return APP_THEMES.some((t) => t.id === saved) ? (saved as Theme) : "dark";
+  });
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(
+    () => localStorage.getItem("pf_auto_update") !== "false",
+  );
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const [settings, setSettings] = useState<ScanSettings>(DEFAULT_SETTINGS);
+  const [phase, setPhase] = useState<ScanPhase>("idle");
+  const [progress, setProgress] = useState<ScanProgress>(INITIAL_PROGRESS);
+  const [results, setResults] = useState<ScanResult[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [coreInfo, setCoreInfo] = useState<InstalledCoreInfo | null>(null);
+  const [downloadingCore, setDownloadingCore] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const running = ACTIVE_PHASES.has(phase);
+
+  useEffect(() => {
+    const html = document.documentElement;
+    html.lang = lang;
+    html.dir = isRtl(lang) ? "rtl" : "ltr";
+  }, [lang]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("pf_lang", lang);
+  }, [lang]);
+
+  useEffect(() => {
+    localStorage.setItem("pf_theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("pf_auto_update", String(autoCheckUpdates));
+  }, [autoCheckUpdates]);
+
+  useEffect(() => {
+    if (!autoCheckUpdates) return;
+    const timer = window.setTimeout(() => {
+      checkAppUpdate()
+        .then((info) => setUpdateInfo(info))
+        .catch(() => {
+          // Silent failure on startup when offline or before first published release.
+        });
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [autoCheckUpdates]);
+
+  useEffect(() => {
+    getInstalledCore()
+      .then((info) => {
+        if (info) {
+          setCoreInfo(info);
+          setSettings((prev) => ({
+            ...prev,
+            core: { ...prev.core, binary_path: info.binary_path, expected_sha256: info.sha256 },
+          }));
+        }
+      })
+      .catch(() => {
+        // Ignore when previewed outside Tauri runtime.
+      });
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let active = true;
+
+    onScanEvent((ev: ScanEvent) => {
+      if (!active) return;
+      switch (ev.type) {
+        case "phase_changed":
+          setPhase(ev.phase);
+          break;
+        case "progress":
+          setProgress(ev);
+          break;
+        case "result_batch":
+          setResults((prev) => mergeResults(prev, ev.results));
+          break;
+        case "warning":
+          setWarnings((prev) => [ev.message, ...prev.slice(0, 4)]);
+          break;
+        case "finished":
+          setPhase("completed");
+          setProgress((prev) => ({ ...prev, passed: ev.total_passed, elapsed_ms: ev.elapsed_ms }));
+          break;
+        case "failed":
+          setPhase("failed");
+          setWarnings((prev) => [ev.error, ...prev.slice(0, 4)]);
+          break;
+      }
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  const handleStart = async () => {
+    setWarnings([]);
+    setResults([]);
+    setProgress(INITIAL_PROGRESS);
+    setPhase("generating_targets");
+    try {
+      await startScan(settings);
+    } catch (err: unknown) {
+      setPhase("failed");
+      setWarnings([String(err)]);
+    }
+  };
+
+  const handleStop = async () => {
+    try {
+      await cancelScan();
+    } catch (err: unknown) {
+      setWarnings((prev) => [String(err), ...prev]);
+    }
+  };
+
+  const handleDownloadCore = async () => {
+    setDownloadingCore(true);
+    try {
+      const info = await downloadXrayCore();
+      setCoreInfo(info);
+      setSettings((prev) => ({
+        ...prev,
+        core: { ...prev.core, binary_path: info.binary_path, expected_sha256: info.sha256 },
+      }));
+    } catch (err: unknown) {
+      setWarnings((prev) => [String(err), ...prev.slice(0, 4)]);
+    } finally {
+      setDownloadingCore(false);
+    }
+  };
+
+  const pct =
+    progress.total_candidates > 0
+      ? Math.min(100, Math.round((progress.processed / progress.total_candidates) * 100))
+      : 0;
+
+  const phaseColor =
+    phase === "failed"
+      ? "var(--danger)"
+      : phase === "completed"
+        ? "var(--success)"
+        : running
+          ? "var(--accent)"
+          : "var(--text-muted)";
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden" style={{ background: "var(--bg-app)" }}>
+      <header
+        className="flex h-14 shrink-0 items-center justify-between gap-4 border-b px-5"
+        style={{ background: "var(--bg-panel)", borderColor: "var(--border-subtle)" }}
+      >
+        <div className="flex items-center gap-3">
+          <div
+            className="flex h-8 w-8 items-center justify-center rounded-lg"
+            style={{ background: "var(--accent)", color: "#fff" }}
+          >
+            <Activity className="h-4 w-4" />
+          </div>
+          <div className="flex flex-col leading-tight">
+            <span className="text-sm font-semibold tracking-tight">{t(lang, "appName")}</span>
+            <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              {t(lang, "tagline")}
+            </span>
+          </div>
+          <span
+            className="ms-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+            style={{ background: "var(--bg-elevated)", color: phaseColor }}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${running ? "animate-pulse" : ""}`}
+              style={{ background: phaseColor }}
+            />
+            {phaseLabel(lang, phase)}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {updateInfo?.has_update && (
+            <button
+              type="button"
+              onClick={() => setSection("settings")}
+              title={`Update available: v${updateInfo.latest_version}`}
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer transition hover:opacity-90"
+              style={{ background: "var(--success-soft)", color: "var(--success)" }}
+            >
+              <ArrowUpCircle className="h-3.5 w-3.5" />
+              <span className="font-mono-num">v{updateInfo.latest_version}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setLang((cur) => (cur === "en" ? "fa" : "en"))}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+            style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+            title="Switch Language"
+          >
+            <Languages className="h-3.5 w-3.5" />
+            <span>{lang === "en" ? "FA" : "EN"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTheme((cur) => (APP_THEMES.find((t) => t.id === cur)?.isLight ? "dark" : "light"))}
+            className="rounded-lg p-2 cursor-pointer"
+            style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+            title="Toggle Theme"
+          >
+            {APP_THEMES.find((t) => t.id === theme)?.isLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            disabled={results.length === 0}
+            onClick={() => setExportOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
+            style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{t(lang, "exportResults")}</span>
+          </button>
+          {running ? (
+            <button
+              type="button"
+              onClick={handleStop}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
+              style={{ background: "var(--danger)" }}
+            >
+              <Square className="h-3.5 w-3.5" />
+              <span>{t(lang, "stopScan")}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleStart}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer transition hover:opacity-95"
+              style={{ background: "var(--accent)" }}
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>{t(lang, "startScan")}</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <AppRail lang={lang} active={section} onSelect={setSection} />
+
+        {section === "edge" && (
+          <>
+            <SettingsPanel
+              lang={lang}
+              settings={settings}
+              disabled={running}
+              coreInfo={coreInfo}
+              downloadingCore={downloadingCore}
+              onChange={setSettings}
+              onDownloadCore={handleDownloadCore}
+            />
+
+            <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div
+            className="grid grid-cols-5 gap-3 border-b px-5 py-3"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            {[
+              [t(lang, "statProcessed"), `${progress.processed}/${progress.total_candidates}`],
+              [t(lang, "statPassed"), String(progress.passed)],
+              [t(lang, "statRejected"), String(progress.rejected)],
+              [t(lang, "statConcurrency"), String(progress.current_concurrency)],
+              [t(lang, "statElapsed"), `${(progress.elapsed_ms / 1000).toFixed(1)}s`],
+            ].map(([label, val]) => (
+              <div
+                key={label}
+                className="flex flex-col gap-0.5 rounded-xl px-3.5 py-2.5"
+                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+              >
+                <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  {label}
+                </span>
+                <span className="font-mono-num text-sm font-semibold">{val}</span>
+              </div>
+            ))}
+          </div>
+
+          <div className="h-0.5 w-full overflow-hidden" style={{ background: "var(--bg-elevated)" }}>
+            <div
+              className="h-full transition-all duration-150"
+              style={{ width: `${pct}%`, background: phaseColor }}
+            />
+          </div>
+
+          {warnings.length > 0 && (
+            <div
+              className="flex items-start justify-between gap-3 border-b px-5 py-2.5 text-xs"
+              style={{
+                background: "var(--warning-soft)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--warning)",
+              }}
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-semibold">{t(lang, "warnings")}</span>
+                  {warnings.map((w, i) => (
+                    <span key={i} className="font-mono-num text-[11px] opacity-90">
+                      {w}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWarnings([])}
+                className="rounded p-0.5 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+              <ResultsTable lang={lang} phase={phase} results={results} />
+            </main>
+          </>
+        )}
+
+        {section === "cores" && (
+          <CoreManagerView
+            lang={lang}
+            settings={settings}
+            coreInfo={coreInfo}
+            downloadingCore={downloadingCore}
+            onChange={setSettings}
+            onDownloadCore={handleDownloadCore}
+          />
+        )}
+
+        {section === "history" && (
+          <HistoryView
+            lang={lang}
+            pluginId="cloudflare-edge"
+            onLoadResults={(loaded) => {
+              setResults(loaded);
+              setPhase("completed");
+              setSection("edge");
+            }}
+          />
+        )}
+
+        {section === "warp" && (
+          <main className="flex flex-1 flex-col items-center justify-center gap-3 p-12 text-center">
+            <div
+              className="flex h-12 w-12 items-center justify-center rounded-2xl"
+              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+            >
+              <Zap className="h-6 w-6" />
+            </div>
+            <span
+              className="rounded-full px-2.5 py-0.5 text-[10px] font-medium"
+              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+            >
+              {t(lang, "comingSoonBadge")}
+            </span>
+            <h2 className="text-base font-semibold">{t(lang, "navWarp")}</h2>
+            <p className="max-w-md text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+              {t(lang, "warpSoonDesc")}
+            </p>
+          </main>
+        )}
+
+        {section === "settings" && (
+          <main className="pf-scroll flex flex-1 flex-col gap-5 overflow-y-auto p-6">
+            <div className="flex flex-col gap-1">
+              <h1 className="text-base font-semibold">{t(lang, "settingsTitle")}</h1>
+              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                {t(lang, "settingsDesc")}
+              </p>
+            </div>
+            <div className="grid max-w-xl grid-cols-1 gap-3 sm:grid-cols-2">
+              <section
+                className="flex flex-col gap-3 rounded-2xl p-4"
+                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+              >
+                <span className="text-xs font-semibold">{t(lang, "languageLabel")}</span>
+                <div className="flex gap-1.5">
+                  {(["en", "fa"] as Lang[]).map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => setLang(code)}
+                      className="flex-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+                      style={{
+                        background: lang === code ? "var(--accent)" : "var(--bg-elevated)",
+                        color: lang === code ? "#fff" : "var(--text-secondary)",
+                      }}
+                    >
+                      {code === "en" ? "English (LTR)" : "فارسی (RTL)"}
+                    </button>
+                  ))}
+                </div>
+              </section>
+              <section
+                className="flex flex-col gap-3 rounded-2xl p-4 sm:col-span-2"
+                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+              >
+                <span className="text-xs font-semibold">{t(lang, "themeLabel")}</span>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {APP_THEMES.map((item) => {
+                    const active = theme === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setTheme(item.id)}
+                        className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer transition"
+                        style={{
+                          background: active ? "var(--accent-soft)" : "var(--bg-elevated)",
+                          color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                          border: `1px solid ${active ? "var(--accent)" : "var(--border-subtle)"}`,
+                        }}
+                      >
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full"
+                          style={{ background: item.swatch }}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section
+                className="flex flex-col gap-3 rounded-2xl p-4 sm:col-span-2"
+                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">
+                    {lang === "fa" ? "بروزرسانی برنامه" : "Application Updates"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={async () => {
+                      setCheckingUpdate(true);
+                      setUpdateStatus(null);
+                      try {
+                        const info = await checkAppUpdate();
+                        setUpdateInfo(info);
+                        setUpdateStatus(
+                          info.has_update
+                            ? lang === "fa"
+                              ? `نسخه جدید v${info.latest_version} در دسترس است.`
+                              : `New version v${info.latest_version} is available.`
+                            : lang === "fa"
+                              ? "شما آخرین نسخه را دارید."
+                              : "You are on the latest version.",
+                        );
+                      } catch (err: unknown) {
+                        setUpdateStatus(String(err));
+                      } finally {
+                        setCheckingUpdate(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+                    style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+                    <span>{lang === "fa" ? "بررسی آپدیت" : "Check for Updates"}</span>
+                  </button>
+                </div>
+
+                <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    {lang === "fa"
+                      ? "بررسی خودکار آپدیت هنگام شروع برنامه"
+                      : "Automatically check for updates on startup"}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={autoCheckUpdates}
+                    onChange={(e) => setAutoCheckUpdates(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[#5e6ad2]"
+                  />
+                </label>
+
+                {updateStatus && (
+                  <p className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    {updateStatus}
+                  </p>
+                )}
+
+                {updateInfo?.has_update && (
+                  <div
+                    className="flex flex-col gap-2 rounded-xl p-3"
+                    style={{ background: "var(--success-soft)", color: "var(--text-primary)" }}
+                  >
+                    <span className="text-xs font-semibold" style={{ color: "var(--success)" }}>
+                      ProbeForge v{updateInfo.latest_version}
+                    </span>
+                    {updateInfo.notes && (
+                      <pre className="pf-scroll max-h-28 overflow-auto whitespace-pre-wrap font-mono-num text-[11px] opacity-90">
+                        {updateInfo.notes}
+                      </pre>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {updateInfo.download_url && updateInfo.asset_name && (
+                        <button
+                          type="button"
+                          disabled={downloadingUpdate}
+                          onClick={async () => {
+                            if (!updateInfo.download_url || !updateInfo.asset_name) return;
+                            setDownloadingUpdate(true);
+                            try {
+                              const saved = await downloadAppUpdate(
+                                updateInfo.download_url,
+                                updateInfo.asset_name,
+                                updateInfo.sha256,
+                              );
+                              setUpdateStatus(`Downloaded: ${saved}`);
+                            } catch (err: unknown) {
+                              setUpdateStatus(String(err));
+                            } finally {
+                              setDownloadingUpdate(false);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-60"
+                          style={{ background: "var(--success)" }}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>
+                            {downloadingUpdate
+                              ? lang === "fa"
+                                ? "در حال دانلود..."
+                                : "Downloading..."
+                              : lang === "fa"
+                                ? "دانلود و نصب"
+                                : "Download & Install"}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void openExternalUrl(updateInfo.release_url)}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+                        style={{ background: "var(--bg-panel)", color: "var(--text-primary)" }}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>{lang === "fa" ? "صفحه Release" : "Release Page"}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <section
+                className="flex flex-col gap-3 rounded-2xl p-4 sm:col-span-2"
+                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">
+                    {lang === "fa" ? "درباره برنامه" : "About ProbeForge"}
+                  </span>
+                  <span
+                    className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                    style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                  >
+                    v1.0.0
+                  </span>
+                </div>
+                <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                  {lang === "fa"
+                    ? "پلتفرم ماژولار اسکن دقیق شبکه و آی‌پی تمیز (IPv4/IPv6) ساخته‌شده با Rust، Tauri v2 و React."
+                    : "Modular precision network & edge IP scanner (IPv4/IPv6) built with Rust, Tauri v2, and React."}
+                </p>
+                <div className="flex flex-wrap gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  <span className="rounded-md px-2 py-0.5" style={{ background: "var(--bg-elevated)" }}>
+                    License: GPL-3.0-or-later
+                  </span>
+                  <span className="rounded-md px-2 py-0.5" style={{ background: "var(--bg-elevated)" }}>
+                    Author: NetForgeDev
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl("https://github.com/NetForgeDev/ProbeForge")}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+                    style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>ProbeForge on GitHub</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl("https://github.com/NetForgeDev")}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+                    style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>github.com/NetForgeDev</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl("https://github.com/patterniha/Xray-core")}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+                    style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>patterniha/Xray-core</span>
+                  </button>
+                </div>
+              </section>
+            </div>
+          </main>
+        )}
+      </div>
+
+      <ExportModal
+        lang={lang}
+        open={exportOpen}
+        results={results}
+        uriTemplate={settings.core.test_uri}
+        onClose={() => setExportOpen(false)}
+      />
+    </div>
+  );
+}

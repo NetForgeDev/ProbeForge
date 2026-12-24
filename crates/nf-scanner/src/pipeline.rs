@@ -1,0 +1,628 @@
+use std::collections::{HashSet, VecDeque};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nf_config::{ScanMode, ScanSettings};
+use nf_core::{
+    CoreError, CoreResult, IpSource, Probe, ProbeContext, ProbeStage, ProxyEngine, ScanEvent,
+    ScanPhase, ScanProgress, ScanResult, Scorer, StageOutcome, TargetCandidate,
+};
+use nf_probes::{EdgeTraceProbe, TcpProbe, ThroughputProbe, TlsProbe, WsUpgradeProbe};
+use nf_targets::SubnetPruner;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::limiter::AimdLimiter;
+use crate::scorer::WeightedScorer;
+
+const EVENT_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+const EVENT_BATCH_LIMIT: usize = 16;
+
+/// Builds the ordered default probe list from [`ScanSettings`].
+pub fn build_default_probes(settings: &ScanSettings) -> Vec<Arc<dyn Probe>> {
+    let mut probes: Vec<Arc<dyn Probe>> = vec![Arc::new(TcpProbe::new())];
+    if settings.enable_tls_probe {
+        probes.push(Arc::new(TlsProbe::new()));
+    }
+    if settings.enable_edge_trace {
+        probes.push(Arc::new(EdgeTraceProbe::new()));
+    }
+    if settings.enable_throughput {
+        probes.push(Arc::new(ThroughputProbe::new()));
+    }
+    if settings.enable_ws_upgrade {
+        probes.push(Arc::new(WsUpgradeProbe::new()));
+    }
+    probes
+}
+
+/// Multi-stage funnel orchestrator driving any `IpSource`, `Probe` chain, optional
+/// `ProxyEngine`, and `Scorer` while keeping resource usage bounded.
+pub struct ScanOrchestrator {
+    settings: ScanSettings,
+    probes: Vec<Arc<dyn Probe>>,
+    engine: Option<Arc<dyn ProxyEngine>>,
+    scorer: Arc<dyn Scorer>,
+}
+
+impl ScanOrchestrator {
+    pub fn new(
+        settings: ScanSettings,
+        probes: Vec<Arc<dyn Probe>>,
+        engine: Option<Arc<dyn ProxyEngine>>,
+        scorer: Arc<dyn Scorer>,
+    ) -> Self {
+        Self {
+            settings,
+            probes,
+            engine,
+            scorer,
+        }
+    }
+
+    /// Convenience constructor wiring default probes and [`WeightedScorer`] from settings.
+    pub fn with_defaults(settings: ScanSettings, engine: Option<Arc<dyn ProxyEngine>>) -> Self {
+        let probes = build_default_probes(&settings);
+        let scorer = Arc::new(WeightedScorer::new("weighted", settings.weights));
+        Self::new(settings, probes, engine, scorer)
+    }
+
+    /// Executes a complete scan session and returns passed candidates sorted by score descending.
+    pub async fn run(
+        &self,
+        source: &dyn IpSource,
+        cancel: CancellationToken,
+        event_tx: Option<mpsc::Sender<ScanEvent>>,
+    ) -> CoreResult<Vec<ScanResult>> {
+        self.settings.validate()?;
+        let started = Instant::now();
+
+        emit_event(
+            &event_tx,
+            ScanEvent::PhaseChanged {
+                phase: ScanPhase::GeneratingTargets,
+            },
+        )
+        .await;
+
+        let candidates = source.generate(cancel.clone()).await?;
+        let total_candidates = candidates.len();
+        if total_candidates == 0 {
+            emit_event(
+                &event_tx,
+                ScanEvent::Finished {
+                    total_passed: 0,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                },
+            )
+            .await;
+            return Ok(Vec::new());
+        }
+
+        let mut ctx = self.settings.to_probe_context();
+        ctx.cancel = cancel.clone();
+
+        emit_event(
+            &event_tx,
+            ScanEvent::PhaseChanged {
+                phase: ScanPhase::Probing,
+            },
+        )
+        .await;
+
+        let mut passed = self
+            .run_funnel_stage(candidates, &ctx, started, &event_tx)
+            .await?;
+
+        self.score_and_sort(&mut passed);
+
+        // Stage 4: Real-core verification for top candidates when configured.
+        if self.settings.mode == ScanMode::RealCore {
+            if let Some(ref engine) = self.engine {
+                if !passed.is_empty() {
+                    emit_event(
+                        &event_tx,
+                        ScanEvent::PhaseChanged {
+                            phase: ScanPhase::VerifyingCore,
+                        },
+                    )
+                    .await;
+                    let verify_count = self.settings.core.top_candidates.min(passed.len());
+                    engine
+                        .verify_batch(&mut passed[..verify_count], &ctx)
+                        .await?;
+                    self.score_and_sort(&mut passed);
+                }
+            } else {
+                emit_event(
+                    &event_tx,
+                    ScanEvent::Warning {
+                        message: "real_core mode requested without a registered ProxyEngine; keeping config-less results".to_string(),
+                    },
+                )
+                .await;
+            }
+        }
+
+        // Stage 5: Optional drift recheck to drop transient lucky bursts.
+        if self.settings.recheck_top_n > 0
+            && self.settings.recheck_delay_secs > 0
+            && !passed.is_empty()
+        {
+            emit_event(
+                &event_tx,
+                ScanEvent::PhaseChanged {
+                    phase: ScanPhase::Rechecking,
+                },
+            )
+            .await;
+            self.recheck_top(&mut passed, &ctx).await?;
+            self.score_and_sort(&mut passed);
+        }
+
+        emit_event(
+            &event_tx,
+            ScanEvent::PhaseChanged {
+                phase: ScanPhase::Scoring,
+            },
+        )
+        .await;
+        self.score_and_sort(&mut passed);
+
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        emit_event(
+            &event_tx,
+            ScanEvent::Finished {
+                total_passed: passed.len(),
+                elapsed_ms,
+            },
+        )
+        .await;
+        emit_event(
+            &event_tx,
+            ScanEvent::PhaseChanged {
+                phase: ScanPhase::Completed,
+            },
+        )
+        .await;
+
+        Ok(passed)
+    }
+
+    async fn run_funnel_stage(
+        &self,
+        candidates: Vec<TargetCandidate>,
+        ctx: &ProbeContext,
+        started: Instant,
+        event_tx: &Option<mpsc::Sender<ScanEvent>>,
+    ) -> CoreResult<Vec<ScanResult>> {
+        let mut total = candidates.len();
+        let use_pruner = self.settings.enable_pruner && !self.settings.whitelist_hunt;
+        let expand_neighbors = self.settings.enable_neighbor_expansion;
+        let allow_l4_only = self.settings.allow_l4_only_fallback;
+        let stop_after = self.settings.stop_after_n;
+
+        let mut seen: HashSet<(IpAddr, u16)> = candidates.iter().map(|c| (c.ip, c.port)).collect();
+        let mut expanded_subnets: HashSet<String> = HashSet::new();
+        let mut queue: VecDeque<TargetCandidate> = candidates.into();
+        let mut limiter = if self.settings.whitelist_hunt {
+            AimdLimiter::fixed(self.settings.initial_concurrency)
+        } else {
+            AimdLimiter::new(
+                self.settings.min_concurrency,
+                self.settings.initial_concurrency,
+                self.settings.max_concurrency,
+                24,
+            )
+        };
+        let mut pruner = SubnetPruner::new(self.settings.subnet_prune_threshold);
+        let mut join_set: JoinSet<CoreResult<(ScanResult, bool)>> = JoinSet::new();
+
+        let mut passed: Vec<ScanResult> = Vec::new();
+        let mut pending_batch: Vec<ScanResult> = Vec::with_capacity(EVENT_BATCH_LIMIT);
+        let mut failure_reasons: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut last_flush = Instant::now();
+        let mut processed: usize = 0;
+        let mut rejected: usize = 0;
+        let mut stopped_early = false;
+
+        loop {
+            if ctx.cancel.is_cancelled() {
+                join_set.abort_all();
+                emit_event(
+                    event_tx,
+                    ScanEvent::PhaseChanged {
+                        phase: ScanPhase::Cancelled,
+                    },
+                )
+                .await;
+                return Err(CoreError::Cancelled);
+            }
+
+            while join_set.len() < limiter.current() {
+                let Some(candidate) = queue.pop_front() else {
+                    break;
+                };
+                if use_pruner && pruner.is_pruned(&candidate.subnet_key) {
+                    processed = processed.saturating_add(1);
+                    rejected = rejected.saturating_add(1);
+                    continue;
+                }
+                let probes = self.probes.clone();
+                let probe_ctx = ctx.clone();
+                join_set.spawn(async move {
+                    run_candidate(candidate, &probes, &probe_ctx, allow_l4_only).await
+                });
+            }
+
+            if join_set.is_empty() && queue.is_empty() {
+                break;
+            }
+
+            let joined = tokio::select! {
+                _ = ctx.cancel.cancelled() => {
+                    join_set.abort_all();
+                    emit_event(
+                        event_tx,
+                        ScanEvent::PhaseChanged {
+                            phase: ScanPhase::Cancelled,
+                        },
+                    )
+                    .await;
+                    return Err(CoreError::Cancelled);
+                }
+                res = join_set.join_next() => res,
+            };
+
+            let Some(join_result) = joined else {
+                continue;
+            };
+            let task_result = match join_result {
+                Ok(inner) => inner,
+                Err(err) => {
+                    processed = processed.saturating_add(1);
+                    rejected = rejected.saturating_add(1);
+                    limiter.record(true);
+                    emit_event(
+                        event_tx,
+                        ScanEvent::Warning {
+                            message: format!("probe task aborted: {err}"),
+                        },
+                    )
+                    .await;
+                    continue;
+                }
+            };
+
+            let (mut res, early_failure) = match task_result {
+                Ok(pair) => pair,
+                Err(CoreError::Cancelled) => {
+                    join_set.abort_all();
+                    return Err(CoreError::Cancelled);
+                }
+                Err(err) => return Err(err),
+            };
+
+            processed = processed.saturating_add(1);
+            limiter.record(early_failure);
+
+            if res.failure_reason.is_none() {
+                if use_pruner {
+                    pruner.record_pass(&res.candidate.subnet_key);
+                }
+                if expand_neighbors
+                    && res.passed_stages.contains(&ProbeStage::L4)
+                    && expanded_subnets.insert(res.candidate.subnet_key.clone())
+                {
+                    let added = queue_ipv4_neighbors(
+                        res.candidate.ip,
+                        res.candidate.port,
+                        &res.candidate.subnet_key,
+                        &mut seen,
+                        &mut queue,
+                    );
+                    if added > 0 {
+                        total = total.saturating_add(added);
+                        emit_event(
+                            event_tx,
+                            ScanEvent::Warning {
+                                message: format!(
+                                    "Expanded {added} neighbors in {} after live hit {}",
+                                    res.candidate.subnet_key, res.candidate.ip
+                                ),
+                            },
+                        )
+                        .await;
+                    }
+                }
+                res.score = self.scorer.score(&res);
+                passed.push(res.clone());
+                pending_batch.push(res);
+                if stop_after > 0 && passed.len() >= stop_after {
+                    join_set.abort_all();
+                    queue.clear();
+                    stopped_early = true;
+                }
+            } else {
+                rejected = rejected.saturating_add(1);
+                if use_pruner && early_failure {
+                    pruner.record_failure(&res.candidate.subnet_key);
+                }
+                if let Some(reason) = res.failure_reason.as_deref() {
+                    let bucket = reason
+                        .split(':')
+                        .take(2)
+                        .map(str::trim)
+                        .collect::<Vec<_>>()
+                        .join(": ");
+                    *failure_reasons.entry(bucket).or_insert(0) += 1;
+                }
+            }
+
+            if stopped_early {
+                emit_event(
+                    event_tx,
+                    ScanEvent::Warning {
+                        message: format!("Stopped early after collecting {stop_after} hits."),
+                    },
+                )
+                .await;
+                break;
+            }
+
+            if pending_batch.len() >= EVENT_BATCH_LIMIT
+                || last_flush.elapsed() >= EVENT_FLUSH_INTERVAL
+            {
+                flush_updates(
+                    event_tx,
+                    &mut pending_batch,
+                    ScanProgress {
+                        phase: Some(ScanPhase::Probing),
+                        active_stage: None,
+                        total_candidates: total,
+                        processed,
+                        passed: passed.len(),
+                        rejected,
+                        in_flight: join_set.len(),
+                        current_concurrency: limiter.current(),
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                )
+                .await;
+                last_flush = Instant::now();
+            }
+        }
+
+        flush_updates(
+            event_tx,
+            &mut pending_batch,
+            ScanProgress {
+                phase: Some(ScanPhase::Probing),
+                active_stage: None,
+                total_candidates: total,
+                processed,
+                passed: passed.len(),
+                rejected,
+                in_flight: 0,
+                current_concurrency: limiter.current(),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            },
+        )
+        .await;
+        if passed.is_empty() && !failure_reasons.is_empty() {
+            let mut ranked: Vec<(String, usize)> = failure_reasons.into_iter().collect();
+            ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
+            let top = ranked
+                .into_iter()
+                .take(3)
+                .map(|(k, v)| format!("{k} ({v})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            emit_event(
+                event_tx,
+                ScanEvent::Warning {
+                    message: format!("top rejection reasons: {top}"),
+                },
+            )
+            .await;
+        }
+
+        Ok(passed)
+    }
+
+    async fn recheck_top(
+        &self,
+        passed: &mut Vec<ScanResult>,
+        ctx: &ProbeContext,
+    ) -> CoreResult<()> {
+        let delay = Duration::from_secs(self.settings.recheck_delay_secs);
+        tokio::select! {
+            _ = ctx.cancel.cancelled() => return Err(CoreError::Cancelled),
+            _ = tokio::time::sleep(delay) => {}
+        }
+
+        let count = self.settings.recheck_top_n.min(passed.len());
+        let mut to_recheck: Vec<ScanResult> = passed.drain(..count).collect();
+        let mut verified = Vec::with_capacity(to_recheck.len());
+
+        for prev in to_recheck.drain(..) {
+            let (fresh, _) = run_candidate(
+                prev.candidate.clone(),
+                &self.probes,
+                ctx,
+                self.settings.allow_l4_only_fallback,
+            )
+            .await?;
+            if fresh.failure_reason.is_none() {
+                verified.push(fresh);
+            }
+        }
+
+        verified.append(passed);
+        *passed = verified;
+        Ok(())
+    }
+
+    fn score_and_sort(&self, results: &mut [ScanResult]) {
+        for res in results.iter_mut() {
+            res.score = self.scorer.score(res);
+        }
+        results.sort_by(|a, b| b.score.total_cmp(&a.score));
+    }
+}
+
+/// Executes all configured probes sequentially for one candidate.
+///
+/// Returns `(ScanResult, early_l4_or_tls_failure)` so callers avoid pruning healthy
+/// subnets due to downstream policy filters (like PoP allowlists).
+fn queue_ipv4_neighbors(
+    ip: IpAddr,
+    port: u16,
+    subnet_key: &str,
+    seen: &mut HashSet<(IpAddr, u16)>,
+    queue: &mut VecDeque<TargetCandidate>,
+) -> usize {
+    let IpAddr::V4(v4) = ip else {
+        return 0;
+    };
+    let [a, b, c, _] = v4.octets();
+    let mut added = 0usize;
+    for host in (1u8..=254u8).rev() {
+        let neighbor = IpAddr::V4(Ipv4Addr::new(a, b, c, host));
+        if seen.insert((neighbor, port)) {
+            queue.push_front(TargetCandidate::new(neighbor, port, subnet_key));
+            added += 1;
+        }
+    }
+    added
+}
+
+async fn run_candidate(
+    candidate: TargetCandidate,
+    probes: &[Arc<dyn Probe>],
+    ctx: &ProbeContext,
+    allow_l4_only: bool,
+) -> CoreResult<(ScanResult, bool)> {
+    let mut result = ScanResult::new(candidate);
+    for probe in probes {
+        if ctx.cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        match probe
+            .execute(&result.candidate, &mut result.metrics, ctx)
+            .await?
+        {
+            StageOutcome::Passed => result.passed_stages.push(probe.stage()),
+            StageOutcome::Rejected { reason } => {
+                let stage = probe.stage();
+                let l4_passed = result.passed_stages.contains(&ProbeStage::L4);
+                if allow_l4_only && l4_passed {
+                    result.candidate.tags.push("l4_only".to_string());
+                    result
+                        .metrics
+                        .edge
+                        .get_or_insert_with(Default::default)
+                        .extra
+                        .insert("fallback_reason".to_string(), reason);
+                    return Ok((result, false));
+                }
+                let early = matches!(stage, ProbeStage::L4 | ProbeStage::Tls);
+                result.failure_reason = Some(reason);
+                return Ok((result, early));
+            }
+        }
+    }
+    Ok((result, false))
+}
+
+async fn emit_event(event_tx: &Option<mpsc::Sender<ScanEvent>>, event: ScanEvent) {
+    if let Some(ref tx) = event_tx {
+        let _ = tx.send(event).await;
+    }
+}
+
+async fn flush_updates(
+    event_tx: &Option<mpsc::Sender<ScanEvent>>,
+    pending_batch: &mut Vec<ScanResult>,
+    progress: ScanProgress,
+) {
+    if let Some(ref tx) = event_tx {
+        if !pending_batch.is_empty() {
+            let results = std::mem::take(pending_batch);
+            let _ = tx.send(ScanEvent::ResultBatch { results }).await;
+        }
+        let _ = tx.try_send(ScanEvent::Progress(progress));
+    } else {
+        pending_batch.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use tokio::net::TcpListener;
+
+    struct StaticSource(Vec<TargetCandidate>);
+
+    #[async_trait]
+    impl IpSource for StaticSource {
+        fn name(&self) -> &str {
+            "static-test"
+        }
+
+        async fn generate(&self, _cancel: CancellationToken) -> CoreResult<Vec<TargetCandidate>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn orchestrator_runs_local_tcp_scan_and_emits_finished() -> CoreResult<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+
+        let settings = ScanSettings {
+            enable_tls_probe: false,
+            enable_edge_trace: false,
+            enable_throughput: false,
+            enable_ws_upgrade: false,
+            recheck_top_n: 0,
+            min_concurrency: 2,
+            initial_concurrency: 4,
+            max_concurrency: 8,
+            ..ScanSettings::default()
+        };
+
+        let src = StaticSource(vec![TargetCandidate::new(
+            addr.ip(),
+            addr.port(),
+            "127.0.0.0/24",
+        )]);
+        let (tx, mut rx) = mpsc::channel(32);
+        let orchestrator = ScanOrchestrator::with_defaults(settings, None);
+        let results = orchestrator
+            .run(&src, CancellationToken::new(), Some(tx))
+            .await?;
+
+        assert_eq!(results.len(), 1);
+        assert!(results[0].score > 0.0);
+
+        let mut saw_finished = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(
+                ev,
+                ScanEvent::Finished {
+                    total_passed: 1,
+                    ..
+                }
+            ) {
+                saw_finished = true;
+            }
+        }
+        assert!(saw_finished);
+        Ok(())
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "nf-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Command-line interface for ProbeForge."
+
+[[bin]]
+name = "probeforge"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+nf-config = { path = "../nf-config" }
+nf-core = { path = "../nf-core" }
+nf-engines = { path = "../nf-engines" }
+nf-export = { path = "../nf-export" }
+nf-scanner = { path = "../nf-scanner" }
+nf-targets = { path = "../nf-targets" }
+tokio.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

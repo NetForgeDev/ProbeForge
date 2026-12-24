@@ -1,0 +1,30 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Node / UI
+/ui/node_modules
+/ui/dist
+/ui/.vite
+*.log
+
+# Tauri generated / runtime
+/crates/nf-desktop/gen
+/crates/nf-desktop/target
+
+# Local data, secrets, downloaded cores
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+/cores/
+/bin/
+*.env
+.env.*
+local-configs/
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

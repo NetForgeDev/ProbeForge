@@ -1,0 +1,24 @@
+[package]
+name = "nf-engines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "External proxy core adapters (default: patterniha/Xray-core pool) for ProbeForge."
+
+[dependencies]
+async-trait.workspace = true
+nf-config = { path = "../nf-config" }
+nf-core = { path = "../nf-core" }
+nf-probes = { path = "../nf-probes" }
+reqwest.workspace = true
+serde.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

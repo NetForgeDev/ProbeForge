@@ -1,0 +1,15 @@
+[package]
+name = "nf-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Result exporters (TXT, CSV, JSON, share URIs) implementing nf_core::Exporter."
+
+[dependencies]
+nf-config = { path = "../nf-config" }
+nf-core = { path = "../nf-core" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

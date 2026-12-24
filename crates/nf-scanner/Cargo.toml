@@ -1,0 +1,21 @@
+[package]
+name = "nf-scanner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Multi-stage funnel pipeline orchestrator, AIMD limiter, and composite scorer for ProbeForge."
+
+[dependencies]
+nf-config = { path = "../nf-config" }
+nf-core = { path = "../nf-core" }
+nf-probes = { path = "../nf-probes" }
+nf-targets = { path = "../nf-targets" }
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+
+[lints]
+workspace = true

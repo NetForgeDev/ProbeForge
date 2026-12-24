@@ -1,0 +1,34 @@
+[package]
+name = "nf-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Thin Tauri v2 desktop bridge for ProbeForge."
+
+[[bin]]
+name = "probeforge-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+async-trait.workspace = true
+nf-config = { path = "../nf-config" }
+nf-core = { path = "../nf-core" }
+nf-engines = { path = "../nf-engines" }
+nf-export = { path = "../nf-export" }
+nf-probes = { path = "../nf-probes" }
+nf-scanner = { path = "../nf-scanner" }
+nf-storage = { path = "../nf-storage" }
+reqwest.workspace = true
+nf-targets = { path = "../nf-targets" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tokio.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

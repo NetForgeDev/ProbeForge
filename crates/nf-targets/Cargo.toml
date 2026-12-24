@@ -1,0 +1,20 @@
+[package]
+name = "nf-targets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "IPv4/IPv6 CIDR parsing, stratified sampling, and adaptive subnet pruning for ProbeForge."
+
+[dependencies]
+async-trait.workspace = true
+ipnet.workspace = true
+nf-core = { path = "../nf-core" }
+rand.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

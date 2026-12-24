@@ -1,0 +1,171 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  ExportFormat,
+  InstalledCoreInfo,
+  ScanEvent,
+  ScanResult,
+  ScanSettings,
+} from "./types";
+
+export async function startScan(settings: ScanSettings): Promise<void> {
+  await invoke("start_scan", { settings });
+}
+
+export async function cancelScan(): Promise<void> {
+  await invoke("cancel_scan");
+}
+
+export async function getInstalledCore(): Promise<InstalledCoreInfo | null> {
+  return invoke<InstalledCoreInfo | null>("get_installed_core");
+}
+
+export async function downloadXrayCore(
+  tag?: string,
+  repo?: string,
+): Promise<InstalledCoreInfo> {
+  return invoke<InstalledCoreInfo>("download_xray_core", {
+    tag: tag || null,
+    repo: repo || null,
+  });
+}
+
+export async function exportResults(
+  results: ScanResult[],
+  format: ExportFormat,
+  uriTemplate: string | null,
+): Promise<string> {
+  return invoke<string>("export_results", { results, format, uriTemplate });
+}
+
+export async function previewOutboundJson(
+  uri: string,
+  settings: ScanSettings,
+): Promise<string> {
+  return invoke<string>("preview_outbound_json", { uri, settings });
+}
+
+export async function validateCoreConfig(
+  binaryPath: string,
+  rawJson: string,
+): Promise<string> {
+  return invoke<string>("validate_core_config", { binaryPath, rawJson });
+}
+
+export interface LocalizedText {
+  en: string;
+  fa: string;
+}
+
+export interface SettingField {
+  key: string;
+  group: LocalizedText;
+  label: LocalizedText;
+  hint?: LocalizedText | null;
+  kind: "toggle" | "number" | "text" | "textarea" | "select" | "secret";
+  default_value: unknown;
+  placeholder?: string | null;
+  min?: number | null;
+  max?: number | null;
+  options: { value: string; label: LocalizedText }[];
+}
+
+export interface ColumnDef {
+  field_path: string;
+  label: LocalizedText;
+  align: "start" | "center" | "end";
+  kind: "text" | "number" | "score" | "badge";
+  sortable: boolean;
+}
+
+export interface PluginDescriptor {
+  manifest: {
+    id: string;
+    version: string;
+    name: LocalizedText;
+    description: LocalizedText;
+    icon: string;
+    requires_proxy_core: boolean;
+    columns: ColumnDef[];
+    export_formats: { id: string; label: LocalizedText; file_extension: string }[];
+  };
+  schema: SettingField[];
+  default_settings: Record<string, unknown>;
+}
+
+export interface StoredSessionSummary {
+  id: number;
+  plugin_id: string;
+  created_at: number;
+  elapsed_ms: number;
+  total_passed: number;
+}
+
+export async function listPlugins(): Promise<PluginDescriptor[]> {
+  return invoke<PluginDescriptor[]>("list_plugins");
+}
+
+export async function runPlugin(
+  pluginId: string,
+  settings: Record<string, unknown>,
+): Promise<void> {
+  await invoke("run_plugin", { pluginId, settings });
+}
+
+export async function listHistory(
+  pluginId: string,
+  limit = 50,
+): Promise<StoredSessionSummary[]> {
+  return invoke<StoredSessionSummary[]>("list_history", { pluginId, limit });
+}
+
+export async function getHistoryResults(
+  pluginId: string,
+  sessionId: number,
+): Promise<ScanResult[] | null> {
+  return invoke<ScanResult[] | null>("get_history_results", { pluginId, sessionId });
+}
+
+export async function deleteHistorySession(
+  pluginId: string,
+  sessionId: number,
+): Promise<boolean> {
+  return invoke<boolean>("delete_history_session", { pluginId, sessionId });
+}
+
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_url: string;
+  notes: string;
+  asset_name: string | null;
+  download_url: string | null;
+  sha256: string | null;
+}
+
+export async function checkAppUpdate(): Promise<AppUpdateInfo> {
+  return invoke<AppUpdateInfo>("check_app_update");
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  await invoke("open_external_url", { url });
+}
+
+export async function downloadAppUpdate(
+  downloadUrl: string,
+  assetName: string,
+  expectedSha256: string | null,
+): Promise<string> {
+  return invoke<string>("download_app_update", {
+    downloadUrl,
+    assetName,
+    expectedSha256,
+  });
+}
+
+export async function onScanEvent(
+  handler: (event: ScanEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<ScanEvent>("scan://event", (msg) => handler(msg.payload));
+}

@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+            cli_target: x86_64-pc-windows-msvc
+            cli_bin: probeforge.exe
+            cli_asset: probeforge-cli-windows-x64.exe
+          - platform: ubuntu-22.04
+            args: ""
+            cli_target: x86_64-unknown-linux-gnu
+            cli_bin: probeforge
+            cli_asset: probeforge-cli-linux-x64
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin
+            cli_target: aarch64-apple-darwin
+            cli_bin: probeforge
+            cli_asset: probeforge-cli-macos-arm64
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository with full tag history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read release notes from annotated Git tag
+        id: tag_notes
+        shell: bash
+        run: |
+          BODY="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}")"
+          if [ -z "$BODY" ]; then
+            BODY="Release ${GITHUB_REF_NAME}. See CHANGELOG.md for details."
+          fi
+          {
+            echo "body<<EOF_RELEASE_NOTES"
+            echo "$BODY"
+            echo "EOF_RELEASE_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.cli_target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux dependencies (Ubuntu)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        working-directory: ui
+        run: npm install
+
+      - name: Build desktop installer and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: crates/nf-desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: "ProbeForge ${{ github.ref_name }}"
+          releaseBody: ${{ steps.tag_notes.outputs.body }}
+          releaseDraft: false
+          prerelease: false
+          uploadUpdaterJson: false
+          args: ${{ matrix.args }}
+
+      - name: Build standalone CLI binary
+        run: cargo build --release -p nf-cli --target ${{ matrix.cli_target }}
+
+      - name: Upload standalone CLI binary to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp "target/${{ matrix.cli_target }}/release/${{ matrix.cli_bin }}" "${{ matrix.cli_asset }}"
+          gh release upload "${{ github.ref_name }}" "${{ matrix.cli_asset }}" --clobber

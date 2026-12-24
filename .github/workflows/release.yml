@@ -24,13 +24,15 @@ jobs:
             cli_target: x86_64-unknown-linux-gnu
             cli_bin: probeforge
             cli_asset: probeforge-cli-linux-x64
-          - platform: macos-latest
-            args: --target aarch64-apple-darwin
-            cli_target: aarch64-apple-darwin
-            cli_bin: probeforge
-            cli_asset: probeforge-cli-macos-arm64
+          # Uncomment when macOS runners are available without long queues:
+          # - platform: macos-latest
+          #   args: --target aarch64-apple-darwin
+          #   cli_target: aarch64-apple-darwin
+          #   cli_bin: probeforge
+          #   cli_asset: probeforge-cli-macos-arm64
 
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 25
     steps:
       - name: Checkout repository with full tag history
         uses: actions/checkout@v4

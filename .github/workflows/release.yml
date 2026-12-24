@@ -85,7 +85,7 @@ jobs:
           releaseBody: ${{ steps.tag_notes.outputs.body }}
           releaseDraft: false
           prerelease: false
-          uploadUpdaterJson: false
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
       - name: Build standalone CLI binary

@@ -15,7 +15,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   cancelScan,
   downloadXrayCore,
@@ -72,11 +72,12 @@ const ACTIVE_PHASES = new Set<ScanPhase>([
   "scoring",
 ]);
 
-function mergeResults(prev: ScanResult[], batch: ScanResult[]): ScanResult[] {
+function mergeResults(prev: ScanResult[], batch: ScanResult[], maxKept = 250): ScanResult[] {
   const map = new Map<string, ScanResult>();
   for (const r of prev) map.set(`${r.candidate.ip}:${r.candidate.port}`, r);
   for (const r of batch) map.set(`${r.candidate.ip}:${r.candidate.port}`, r);
-  return [...map.values()].sort((a, b) => b.score - a.score);
+  const sorted = [...map.values()].sort((a, b) => b.score - a.score);
+  return sorted.length > maxKept ? sorted.slice(0, maxKept) : sorted;
 }
 
 const CLOUDFLARE_PLUGIN_ID = "cloudflare-edge";
@@ -116,6 +117,8 @@ export function App() {
   const [downloadingCore, setDownloadingCore] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [showAllLogs, setShowAllLogs] = useState(false);
+  const maxKeptRef = useRef(settings.max_kept_results);
+  maxKeptRef.current = settings.max_kept_results;
 
   const running = ACTIVE_PHASES.has(phase);
 
@@ -192,7 +195,7 @@ export function App() {
           setProgress(ev);
           break;
         case "result_batch":
-          setResults((prev) => mergeResults(prev, ev.results));
+          setResults((prev) => mergeResults(prev, ev.results, maxKeptRef.current));
           break;
         case "warning":
           setWarnings((prev) => [ev.message, ...prev.slice(0, 4)]);
@@ -424,7 +427,7 @@ export function App() {
               isSuccess ||
               lower.startsWith("auto-selected") ||
               lower.startsWith("expanded ") ||
-              lower.startsWith("stopped early");
+              lower.startsWith("stopped early") || lower.startsWith("continuous round");
             const isError =
               lower.includes("error") && !isSuccess ||
               lower.includes("exited early") ||
@@ -748,7 +751,7 @@ export function App() {
                     className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    v1.0.2
+                    v1.1.0
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>

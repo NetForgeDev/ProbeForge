@@ -11,6 +11,7 @@ import {
 import { useState } from "react";
 import { previewOutboundJson, validateCoreConfig } from "../api";
 import { t } from "../i18n";
+import { ConfirmModal } from "./ConfirmModal";
 import type { InstalledCoreInfo, Lang, ScanSettings } from "../types";
 
 interface CoreManagerViewProps {
@@ -31,6 +32,7 @@ export function CoreManagerView({
   onDownloadCore,
 }: CoreManagerViewProps) {
   const [validating, setValidating] = useState(false);
+  const [confirmClearRaw, setConfirmClearRaw] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const updateCore = (patch: Partial<ScanSettings["core"]>) =>
@@ -222,10 +224,7 @@ export function CoreManagerView({
             {hasRaw && (
               <button
                 type="button"
-                onClick={() => {
-                  updateCore({ raw_outbound_json: null });
-                  setFeedback(null);
-                }}
+                onClick={() => setConfirmClearRaw(true)}
                 className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
                 style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
               >
@@ -282,6 +281,24 @@ export function CoreManagerView({
           </div>
         )}
       </section>
+
+      <ConfirmModal
+        open={confirmClearRaw}
+        lang={lang}
+        title={lang === "fa" ? "پاک کردن Raw Outbound JSON؟" : "Clear Raw Outbound JSON?"}
+        message={
+          lang === "fa"
+            ? "ویرایش‌های دستی JSON حذف می‌شوند و برنامه دوباره از لینک URI استفاده می‌کند."
+            : "Your custom outbound JSON will be cleared and ProbeForge will switch back to URI mode."
+        }
+        confirmLabel={lang === "fa" ? "پاک کردن" : "Clear"}
+        onConfirm={() => {
+          updateCore({ raw_outbound_json: null });
+          setFeedback(null);
+          setConfirmClearRaw(false);
+        }}
+        onCancel={() => setConfirmClearRaw(false)}
+      />
     </div>
   );
 }

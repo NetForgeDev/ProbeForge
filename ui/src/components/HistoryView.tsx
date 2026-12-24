@@ -2,11 +2,13 @@ import { Clock, FolderOpen, History, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   deleteHistorySession,
+  clearHistory,
   getHistoryResults,
   listHistory,
   type StoredSessionSummary,
 } from "../api";
 import type { Lang, ScanResult } from "../types";
+import { ConfirmModal } from "./ConfirmModal";
 
 interface HistoryViewProps {
   lang: Lang;
@@ -23,6 +25,9 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
   const [sessions, setSessions] = useState<StoredSessionSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    { kind: "one"; id: number } | { kind: "all" } | null
+  >(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -59,6 +64,26 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
     }
   };
 
+  const handleClearAll = async () => {
+    try {
+      await clearHistory(pluginId);
+      setSessions([]);
+    } catch (err: unknown) {
+      setError(String(err));
+    }
+  };
+
+  const executeConfirm = async () => {
+    const target = pendingConfirm;
+    setPendingConfirm(null);
+    if (!target) return;
+    if (target.kind === "one") {
+      await handleDelete(target.id);
+    } else {
+      await handleClearAll();
+    }
+  };
+
   const isFa = lang === "fa";
 
   return (
@@ -76,15 +101,28 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
             {pluginId}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => void refresh()}
-          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-          style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>{isFa ? "بروزرسانی" : "Refresh"}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {sessions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setPendingConfirm({ kind: "all" })}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+              style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{isFa ? "پاک کردن همه" : "Clear All"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+            style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>{isFa ? "بروزرسانی" : "Refresh"}</span>
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -139,7 +177,7 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleDelete(s.id)}
+                  onClick={() => setPendingConfirm({ kind: "one", id: s.id })}
                   className="rounded-lg p-1.5 cursor-pointer"
                   style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
                   title={isFa ? "حذف" : "Delete"}
@@ -151,6 +189,32 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
           ))}
         </div>
       )}
+
+      <ConfirmModal
+        open={pendingConfirm !== null}
+        lang={lang}
+        title={
+          pendingConfirm?.kind === "all"
+            ? isFa
+              ? "پاک کردن کل تاریخچه؟"
+              : "Clear all scan history?"
+            : isFa
+              ? "حذف این اسکن؟"
+              : "Delete this scan?"
+        }
+        message={
+          pendingConfirm?.kind === "all"
+            ? isFa
+              ? `همه ${sessions.length} رکورد ذخیره‌شده برای این پلاگین به‌طور دائمی حذف می‌شوند.`
+              : `All ${sessions.length} saved scan sessions for this plugin will be permanently deleted.`
+            : isFa
+              ? `نتایج اسکن #${pendingConfirm?.id ?? ""} به‌طور دائمی حذف خواهد شد.`
+              : `Scan session #${pendingConfirm?.id ?? ""} will be permanently deleted.`
+        }
+        confirmLabel={isFa ? "حذف" : "Delete"}
+        onConfirm={() => void executeConfirm()}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </main>
   );
 }

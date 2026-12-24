@@ -133,6 +133,10 @@ export async function deleteHistorySession(
   return invoke<boolean>("delete_history_session", { pluginId, sessionId });
 }
 
+export async function clearHistory(pluginId: string): Promise<number> {
+  return invoke<number>("clear_history", { pluginId });
+}
+
 export interface AppUpdateInfo {
   current_version: string;
   latest_version: string;

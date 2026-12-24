@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { presetLabel, t } from "../i18n";
+import { ConfirmModal } from "./ConfirmModal";
 import {
   CLOUDFLARE_DEFAULT_CIDRS,
   DEFAULT_SNI_CANDIDATES,
@@ -68,6 +69,7 @@ export function SettingsPanel({
 }: SettingsPanelProps) {
   const [tab, setTab] = useState<SidebarTab>("general");
   const [cidrText, setCidrText] = useState(() => settings.custom_cidrs.join("\n"));
+  const [pendingReset, setPendingReset] = useState<"all" | "cidrs" | null>(null);
   const [sniPoolText, setSniPoolText] = useState(() =>
     (settings.tls.sni_candidates ?? DEFAULT_SNI_CANDIDATES).join("\n"),
   );
@@ -189,7 +191,7 @@ export function SettingsPanel({
                 <button
                   type="button"
                   disabled={disabled}
-                  onClick={handleResetAll}
+                  onClick={() => setPendingReset("all")}
                   className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium cursor-pointer disabled:opacity-50"
                   style={{ background: "var(--bg-elevated)", color: "var(--text-muted)" }}
                   title={lang === "fa" ? "بازگشت به تنظیمات پیش‌فرض" : "Reset plugin settings to defaults"}
@@ -374,6 +376,9 @@ export function SettingsPanel({
               {toggle(t(lang, "keepL4Only"), settings.allow_l4_only_fallback, (v) =>
                 update({ allow_l4_only_fallback: v }),
               )}
+              {toggle(t(lang, "continuousScan"), settings.continuous_scan, (v) =>
+                update({ continuous_scan: v }),
+              )}
               <label className="mt-1 flex flex-col gap-1 text-xs">
                 <span style={{ color: "var(--text-secondary)" }}>{t(lang, "stopAfterN")}</span>
                 <input
@@ -385,6 +390,20 @@ export function SettingsPanel({
                   value={settings.stop_after_n}
                   onChange={(e) =>
                     update({ stop_after_n: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                />
+              </label>
+              <label className="mt-1 flex flex-col gap-1 text-xs">
+                <span style={{ color: "var(--text-secondary)" }}>{t(lang, "maxKeptResults")}</span>
+                <input
+                  type="number"
+                  min={20}
+                  max={2000}
+                  disabled={disabled}
+                  className="pf-input font-mono-num"
+                  value={settings.max_kept_results}
+                  onChange={(e) =>
+                    update({ max_kept_results: Math.max(20, Number(e.target.value) || 250) })
                   }
                 />
               </label>
@@ -405,7 +424,7 @@ export function SettingsPanel({
                 <button
                   type="button"
                   disabled={disabled}
-                  onClick={resetDefaultCidrs}
+                  onClick={() => setPendingReset("cidrs")}
                   className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium cursor-pointer disabled:opacity-50"
                   style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                 >
@@ -690,6 +709,39 @@ export function SettingsPanel({
           </section>
         )}
       </div>
+
+      <ConfirmModal
+        open={pendingReset !== null}
+        lang={lang}
+        title={
+          pendingReset === "all"
+            ? lang === "fa"
+              ? "بازنشانی تنظیمات پلاگین؟"
+              : "Reset plugin settings?"
+            : lang === "fa"
+              ? "بازنشانی رنج‌های کلودفلر؟"
+              : "Reset Cloudflare CIDR ranges?"
+        }
+        message={
+          pendingReset === "all"
+            ? lang === "fa"
+              ? "تمام تنظیمات فعلی این اسکنر به مقدار پیش‌فرض برمی‌گردند."
+              : "All current scanner settings for this plugin will be reverted to defaults."
+            : lang === "fa"
+              ? "لیست فعلی آی‌پی‌ها با رنج‌های پیش‌فرض IPv4 و IPv6 کلودفلر جایگزین می‌شود."
+              : "Your current target list will be replaced with the default Cloudflare IPv4 and active IPv6 /48 ranges."
+        }
+        confirmLabel={lang === "fa" ? "بازنشانی" : "Reset"}
+        onConfirm={() => {
+          if (pendingReset === "all") {
+            handleResetAll();
+          } else if (pendingReset === "cidrs") {
+            resetDefaultCidrs();
+          }
+          setPendingReset(null);
+        }}
+        onCancel={() => setPendingReset(null)}
+      />
     </aside>
   );
 }

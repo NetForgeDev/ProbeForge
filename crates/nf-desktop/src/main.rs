@@ -211,6 +211,15 @@ async fn delete_history_session(
 }
 
 #[tauri::command]
+async fn clear_history(state: State<'_, AppState>, plugin_id: String) -> Result<usize, String> {
+    state
+        .storage
+        .clear_sessions(&plugin_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn run_plugin(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -500,6 +509,7 @@ fn main() {
             list_history,
             get_history_results,
             delete_history_session,
+            clear_history,
             check_app_update,
             open_external_url,
             download_app_update,

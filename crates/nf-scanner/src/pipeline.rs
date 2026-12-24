@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::limiter::AimdLimiter;
 use crate::scorer::WeightedScorer;
+use crate::streaming::spawn_core_verifier;
 
 const EVENT_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 const EVENT_BATCH_LIMIT: usize = 16;
@@ -87,41 +88,207 @@ impl ScanOrchestrator {
         )
         .await;
 
-        let candidates = source.generate(cancel.clone()).await?;
-        let total_candidates = candidates.len();
-        if total_candidates == 0 {
-            emit_event(
-                &event_tx,
-                ScanEvent::Finished {
-                    total_passed: 0,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                },
-            )
-            .await;
-            return Ok(Vec::new());
-        }
-
         let mut ctx = self.settings.to_probe_context();
         ctx.cancel = cancel.clone();
 
-        emit_event(
-            &event_tx,
-            ScanEvent::PhaseChanged {
-                phase: ScanPhase::Probing,
-            },
-        )
-        .await;
+        let continuous = self.settings.continuous_scan;
+        let max_kept = self.settings.max_kept_results.max(10);
+        let stream_core_engine = if self.settings.mode == ScanMode::RealCore {
+            self.engine.clone()
+        } else {
+            None
+        };
 
-        let mut passed = self
-            .run_funnel_stage(candidates, &ctx, started, &event_tx)
-            .await?;
+        if self.settings.mode == ScanMode::RealCore && stream_core_engine.is_none() {
+            emit_event(
+                &event_tx,
+                ScanEvent::Warning {
+                    message: "real_core mode requested without a registered ProxyEngine; keeping config-less results".to_string(),
+                },
+            )
+            .await;
+        }
 
-        self.score_and_sort(&mut passed);
+        // Stop signal triggered when `stop_after_n` is reached inside the streaming core worker.
+        let stop_signal = cancel.child_token();
+        let mut core_ctx = ctx.clone();
+        core_ctx.cancel = cancel.clone();
 
-        // Run drift recheck BEFORE real-core verification so recheck never wipes core metrics.
-        if self.settings.recheck_top_n > 0
+        let core_handle = stream_core_engine.map(|engine| {
+            spawn_core_verifier(
+                engine,
+                self.scorer.clone(),
+                core_ctx,
+                self.settings.core.pool_batch_size,
+                self.settings.stop_after_n,
+                max_kept,
+                stop_signal.clone(),
+                event_tx.clone(),
+            )
+        });
+        let core_tx = core_handle.as_ref().map(|h| h.tx.clone());
+        let core_submit_limit = if continuous {
+            usize::MAX
+        } else {
+            self.settings.core.top_candidates
+        };
+        let mut core_submitted: usize = 0;
+
+        let mut seen_global: HashSet<(IpAddr, u16)> = HashSet::new();
+        let mut passed: Vec<ScanResult> = Vec::new();
+        let mut round: usize = 0;
+
+        loop {
+            if cancel.is_cancelled() || stop_signal.is_cancelled() {
+                break;
+            }
+            round = round.saturating_add(1);
+
+            emit_event(
+                &event_tx,
+                ScanEvent::PhaseChanged {
+                    phase: ScanPhase::GeneratingTargets,
+                },
+            )
+            .await;
+
+            let generated = match source.generate(cancel.clone()).await {
+                Ok(list) => list,
+                Err(CoreError::Cancelled) if continuous && !passed.is_empty() => break,
+                Err(err) => return Err(err),
+            };
+
+            // Skip already-scanned endpoints across continuous rounds (reset if cache grows large).
+            if seen_global.len() > 100_000 {
+                seen_global.clear();
+            }
+            let candidates: Vec<TargetCandidate> = if continuous {
+                generated
+                    .into_iter()
+                    .filter(|c| seen_global.insert((c.ip, c.port)))
+                    .collect()
+            } else {
+                generated
+            };
+
+            if candidates.is_empty() {
+                if !continuous {
+                    break;
+                }
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = stop_signal.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(600)) => continue,
+                }
+            }
+
+            if continuous && round > 1 {
+                emit_event(
+                    &event_tx,
+                    ScanEvent::Warning {
+                        message: format!(
+                            "Continuous round #{round} ({} new candidates, {} kept)",
+                            candidates.len(),
+                            passed.len()
+                        ),
+                    },
+                )
+                .await;
+            }
+
+            emit_event(
+                &event_tx,
+                ScanEvent::PhaseChanged {
+                    phase: ScanPhase::Probing,
+                },
+            )
+            .await;
+
+            let mut funnel_ctx = ctx.clone();
+            funnel_ctx.cancel = stop_signal.clone();
+            let round_res = self
+                .run_funnel_stage(
+                    candidates,
+                    &funnel_ctx,
+                    started,
+                    &event_tx,
+                    &core_tx,
+                    &mut core_submitted,
+                    core_submit_limit,
+                )
+                .await;
+
+            match round_res {
+                Ok(round_passed) => {
+                    passed.extend(round_passed);
+                    self.score_and_sort(&mut passed);
+                    if passed.len() > max_kept {
+                        passed.truncate(max_kept);
+                    }
+                }
+                Err(CoreError::Cancelled) if (continuous || stop_signal.is_cancelled()) => break,
+                Err(err) => return Err(err),
+            }
+
+            if !continuous {
+                break;
+            }
+            if self.settings.stop_after_n > 0
+                && core_tx.is_none()
+                && passed.len() >= self.settings.stop_after_n
+            {
+                break;
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = stop_signal.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
+        }
+
+        // Drop sender so the background Xray worker flushes its final partial batch and finishes.
+        drop(core_tx);
+        if let Some(handle) = core_handle {
+            if !passed.is_empty() && !cancel.is_cancelled() {
+                emit_event(
+                    &event_tx,
+                    ScanEvent::PhaseChanged {
+                        phase: ScanPhase::VerifyingCore,
+                    },
+                )
+                .await;
+            }
+            if let Ok(stats) = handle.join.await {
+                if !stats.verified_results.is_empty() {
+                    merge_verified_into(&mut passed, stats.verified_results);
+                }
+                if stats.total_checked > 0 {
+                    let first_err = stats
+                        .first_error
+                        .as_deref()
+                        .map(|e| format!(" | sample error: {e}"))
+                        .unwrap_or_default();
+                    emit_event(
+                        &event_tx,
+                        ScanEvent::Warning {
+                            message: format!(
+                                "Real-core verification: {}/{} passed{first_err}",
+                                stats.total_ok, stats.total_checked
+                            ),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+
+        // Optional drift recheck runs only in config-less single-pass scans so core metrics stay intact.
+        if !continuous
+            && self.settings.mode != ScanMode::RealCore
+            && self.settings.recheck_top_n > 0
             && self.settings.recheck_delay_secs > 0
             && !passed.is_empty()
+            && !cancel.is_cancelled()
         {
             emit_event(
                 &event_tx,
@@ -131,53 +298,11 @@ impl ScanOrchestrator {
             )
             .await;
             self.recheck_top(&mut passed, &ctx).await?;
-            self.score_and_sort(&mut passed);
         }
 
-        // Stage 4: Real-core verification for top candidates when configured.
-        if self.settings.mode == ScanMode::RealCore {
-            if let Some(ref engine) = self.engine {
-                if !passed.is_empty() {
-                    emit_event(
-                        &event_tx,
-                        ScanEvent::PhaseChanged {
-                            phase: ScanPhase::VerifyingCore,
-                        },
-                    )
-                    .await;
-                    let verify_count = self.settings.core.top_candidates.min(passed.len());
-                    engine
-                        .verify_batch(&mut passed[..verify_count], &ctx)
-                        .await?;
-                    let core_ok = passed[..verify_count]
-                        .iter()
-                        .filter(|r| r.verified_by_core)
-                        .count();
-                    let first_err = passed[..verify_count]
-                        .iter()
-                        .find_map(|r| r.failure_reason.as_deref())
-                        .map(|e| format!(" | sample error: {e}"))
-                        .unwrap_or_default();
-                    emit_event(
-                        &event_tx,
-                        ScanEvent::Warning {
-                            message: format!(
-                                "Real-core verification: {core_ok}/{verify_count} passed{first_err}"
-                            ),
-                        },
-                    )
-                    .await;
-                    self.score_and_sort(&mut passed);
-                }
-            } else {
-                emit_event(
-                    &event_tx,
-                    ScanEvent::Warning {
-                        message: "real_core mode requested without a registered ProxyEngine; keeping config-less results".to_string(),
-                    },
-                )
-                .await;
-            }
+        self.score_and_sort(&mut passed);
+        if passed.len() > max_kept {
+            passed.truncate(max_kept);
         }
 
         emit_event(
@@ -220,12 +345,16 @@ impl ScanOrchestrator {
         Ok(passed)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_funnel_stage(
         &self,
         candidates: Vec<TargetCandidate>,
         ctx: &ProbeContext,
         started: Instant,
         event_tx: &Option<mpsc::Sender<ScanEvent>>,
+        core_tx: &Option<mpsc::Sender<ScanResult>>,
+        core_submitted: &mut usize,
+        core_submit_limit: usize,
     ) -> CoreResult<Vec<ScanResult>> {
         let mut total = candidates.len();
         let use_pruner = self.settings.enable_pruner && !self.settings.whitelist_hunt;
@@ -368,9 +497,16 @@ impl ScanOrchestrator {
                     }
                 }
                 res.score = self.scorer.score(&res);
+                if let Some(ref tx) = core_tx {
+                    if *core_submitted < core_submit_limit {
+                        let _ = tx.try_send(res.clone());
+                        *core_submitted = core_submitted.saturating_add(1);
+                    }
+                }
                 passed.push(res.clone());
                 pending_batch.push(res);
-                if stop_after > 0 && passed.len() >= stop_after {
+                // When streaming Xray is active, `stop_after_n` counts verified `Core OK` hits instead.
+                if stop_after > 0 && core_tx.is_none() && passed.len() >= stop_after {
                     join_set.abort_all();
                     queue.clear();
                     stopped_early = true;
@@ -501,6 +637,17 @@ impl ScanOrchestrator {
         }
         results.sort_by(|a, b| b.score.total_cmp(&a.score));
     }
+}
+
+fn merge_verified_into(target: &mut Vec<ScanResult>, verified: Vec<ScanResult>) {
+    let mut map: std::collections::HashMap<(IpAddr, u16), ScanResult> = target
+        .drain(..)
+        .map(|r| ((r.candidate.ip, r.candidate.port), r))
+        .collect();
+    for item in verified {
+        map.insert((item.candidate.ip, item.candidate.port), item);
+    }
+    *target = map.into_values().collect();
 }
 
 /// Executes all configured probes sequentially for one candidate.

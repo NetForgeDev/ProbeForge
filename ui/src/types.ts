@@ -101,6 +101,8 @@ export interface ScanSettings {
   enable_neighbor_expansion: boolean;
   allow_l4_only_fallback: boolean;
   stop_after_n: number;
+  continuous_scan: boolean;
+  max_kept_results: number;
   tls: TlsOptions;
   core: CoreOptions;
 }
@@ -273,6 +275,8 @@ export const DEFAULT_SETTINGS: ScanSettings = {
   enable_neighbor_expansion: false,
   allow_l4_only_fallback: false,
   stop_after_n: 0,
+  continuous_scan: false,
+  max_kept_results: 250,
   tls: {
     sni: "cp.cloudflare.com",
     sni_candidates: [...DEFAULT_SNI_CANDIDATES],

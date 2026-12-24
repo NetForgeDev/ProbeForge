@@ -128,6 +128,10 @@ const fn default_true() -> bool {
     true
 }
 
+const fn default_max_kept() -> usize {
+    250
+}
+
 /// Complete customizable configuration for a ProbeForge scan session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScanSettings {
@@ -177,6 +181,12 @@ pub struct ScanSettings {
     /// Stop probing once this many passing candidates are collected (`0` = unlimited).
     #[serde(default)]
     pub stop_after_n: usize,
+    /// Keep scanning new rounds continuously until manually stopped or `stop_after_n` hits.
+    #[serde(default)]
+    pub continuous_scan: bool,
+    /// Maximum top results retained in memory and UI (prevents unbounded growth during long scans).
+    #[serde(default = "default_max_kept")]
+    pub max_kept_results: usize,
     pub tls: TlsOptions,
     pub core: CoreOptions,
 }
@@ -219,6 +229,8 @@ impl Default for ScanSettings {
             enable_neighbor_expansion: false,
             allow_l4_only_fallback: false,
             stop_after_n: 0,
+            continuous_scan: false,
+            max_kept_results: default_max_kept(),
             tls: TlsOptions::default(),
             core: CoreOptions::default(),
         }

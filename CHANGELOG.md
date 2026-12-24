@@ -3,6 +3,19 @@
 All notable changes to **ProbeForge** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-24
+
+### Added
+- **Streaming Live Xray Verification:** A bounded background pooled `patterniha/Xray-core` worker (`nf-scanner::streaming`) now runs **concurrently** with Stages 1–3, flushing batches immediately as they fill or every 1.5s so `Core: OK` / `Fail` results and tunnel metrics stream live into the UI.
+- **Continuous / Infinite Scan Mode:** Keep scanning new rounds continuously until manually stopped (or until `Stop After N` **verified** `Core OK` hits are reached), with global cross-round deduplication, configurable `max_kept_results` cap, and graceful Stop that preserves and saves all collected hits into SQLite history.
+
+### Fixed
+- **Hidden console windows on Windows:** Applied `CREATE_NO_WINDOW` (`0x0800_0000`) when spawning `xray.exe` (pool & validator) and OS shell launchers so black CMD windows no longer flash during scans or update actions.
+
+### Added
+- **Clear All history:** Added `clear_sessions` in `nf-storage`, `clear_history` IPC command in `nf-desktop`, and a **Clear All** button inside the History view.
+- **Confirmation dialogs:** Added a theme-aware bilingual `ConfirmModal` guarding single/bulk history deletion, plugin settings **Reset**, **Reset CF** CIDR ranges, and **Clear Raw Outbound JSON**.
+
 ## [1.0.2] - 2026-12-24
 
 ### Fixed

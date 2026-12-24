@@ -123,9 +123,13 @@ pub fn open_external_url(raw_url: &str) -> Result<(), String> {
         return Err("only https:// links are allowed".to_string());
     }
     #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
+    let status = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .spawn()
+    };
     #[cfg(target_os = "macos")]
     let status = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -189,9 +193,13 @@ pub async fn download_app_update(
 
     let path_str = dest_path.to_string_lossy().into_owned();
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &path_str])
-        .spawn();
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path_str])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .spawn();
+    }
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(&dest_path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]

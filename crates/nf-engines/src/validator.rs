@@ -51,11 +51,11 @@ pub async fn validate_xray_config(binary_path: &Path, raw_json: &str) -> CoreRes
         .map_err(|e| CoreError::Engine(format!("failed to encode validation config: {e}")))?;
     tokio::fs::write(&tmp, bytes).await?;
 
-    let output = Command::new(binary_path)
-        .args(["run", "-test", "-c"])
-        .arg(&tmp)
-        .output()
-        .await;
+    let mut cmd = Command::new(binary_path);
+    cmd.args(["run", "-test", "-c"]).arg(&tmp);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let output = cmd.output().await;
     let _ = tokio::fs::remove_file(&tmp).await;
 
     let output = output.map_err(|e| CoreError::Engine(format!("failed to run Xray -test: {e}")))?;

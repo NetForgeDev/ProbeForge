@@ -174,6 +174,24 @@ impl SqliteStorage {
         .await
         .map_err(join_err)?
     }
+
+    /// Deletes all saved scan sessions owned by `plugin_id`, returning the removed count.
+    pub async fn clear_sessions(&self, plugin_id: &str) -> CoreResult<usize> {
+        let conn = self.conn.clone();
+        let pid = plugin_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            let guard = lock_conn(&conn)?;
+            let affected = guard
+                .execute(
+                    "DELETE FROM scan_sessions WHERE plugin_id = ?1",
+                    params![pid],
+                )
+                .map_err(db_err)?;
+            Ok(affected)
+        })
+        .await
+        .map_err(join_err)?
+    }
 }
 
 #[async_trait]

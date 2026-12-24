@@ -145,13 +145,17 @@ impl ProxyEngine for XrayPatternihaEngine {
             let _guard = TempConfigGuard(cfg_path.clone());
             tokio::fs::write(&cfg_path, config_bytes).await?;
 
-            let mut child = Command::new(&self.binary_path)
-                .args(["run", "-c"])
+            let mut cmd = Command::new(&self.binary_path);
+            cmd.args(["run", "-c"])
                 .arg(&cfg_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .kill_on_drop(true)
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+            let mut child = cmd
                 .spawn()
                 .map_err(|e| CoreError::Engine(format!("failed to launch Xray: {e}")))?;
 

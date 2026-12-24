@@ -90,7 +90,6 @@ function loadSavedSettings(): ScanSettings {
 }
 
 export function App() {
-export function App() {
   const [lang, setLang] = useState<Lang>(() =>
     localStorage.getItem("pf_lang") === "fa" ? "fa" : "en",
   );

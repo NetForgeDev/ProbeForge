@@ -27,7 +27,7 @@ pub enum OutboundTemplate {
 
 const CHUNK_SIZE: usize = 8192;
 const ZERO_CHUNK: [u8; CHUNK_SIZE] = [0u8; CHUNK_SIZE];
-const STARTUP_DEADLINE: Duration = Duration::from_secs(4);
+const STARTUP_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Removes temporary generated Xray configs automatically when dropped.
 struct TempConfigGuard(PathBuf);
@@ -150,12 +150,12 @@ impl ProxyEngine for XrayPatternihaEngine {
                 .arg(&cfg_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
                 .map_err(|e| CoreError::Engine(format!("failed to launch Xray: {e}")))?;
 
-            let ready = wait_for_port(slots[0].local_port, STARTUP_DEADLINE, ctx).await;
+            let ready = wait_for_port(&mut child, slots[0].local_port, STARTUP_DEADLINE, ctx).await;
             if let Err(err) = ready {
                 let _ = child.kill().await;
                 return Err(err);
@@ -241,21 +241,53 @@ fn unique_config_path(batch_idx: usize) -> PathBuf {
     std::env::temp_dir().join(format!("probeforge-xray-{pid}-{batch_idx}-{nanos}.json"))
 }
 
-async fn wait_for_port(port: u16, deadline_dur: Duration, ctx: &ProbeContext) -> CoreResult<()> {
+async fn read_child_stderr(child: &mut tokio::process::Child) -> String {
+    let Some(mut stderr) = child.stderr.take() else {
+        return String::new();
+    };
+    let mut buf = Vec::with_capacity(2048);
+    let _ = tokio::time::timeout(Duration::from_millis(400), async {
+        let _ = (&mut stderr).take(4096).read_to_end(&mut buf).await;
+    })
+    .await;
+    String::from_utf8_lossy(&buf).trim().to_string()
+}
+
+async fn wait_for_port(
+    child: &mut tokio::process::Child,
+    port: u16,
+    deadline_dur: Duration,
+    ctx: &ProbeContext,
+) -> CoreResult<()> {
     let deadline = Instant::now() + deadline_dur;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     loop {
         if ctx.cancel.is_cancelled() {
             return Err(CoreError::Cancelled);
         }
+        if let Ok(Some(status)) = child.try_wait() {
+            let detail = read_child_stderr(child).await;
+            let msg = if detail.is_empty() {
+                format!("Xray exited early with status {status}")
+            } else {
+                format!("Xray exited early ({status}): {detail}")
+            };
+            return Err(CoreError::Engine(msg));
+        }
         if TcpStream::connect(addr).await.is_ok() {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(CoreError::Engine(format!(
-                "Xray inbound on 127.0.0.1:{port} did not become ready within {} ms",
-                deadline_dur.as_millis()
-            )));
+            let detail = read_child_stderr(child).await;
+            let msg = if detail.is_empty() {
+                format!(
+                    "Xray inbound on 127.0.0.1:{port} did not become ready within {} ms",
+                    deadline_dur.as_millis()
+                )
+            } else {
+                format!("Xray startup timeout: {detail}")
+            };
+            return Err(CoreError::Engine(msg));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

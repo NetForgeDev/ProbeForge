@@ -3,6 +3,20 @@
 All notable changes to **ProbeForge** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-24
+
+### Fixed
+- **Xray-core startup diagnostics:** Capture child `stderr`, detect early exits immediately via `try_wait()`, and extend startup deadline from 4s to 10s so real configuration errors are surfaced clearly.
+- **Filter input icon overlap:** Move `.pf-input` into Tailwind v4 `@layer components` so start padding (`ps-9`) renders cleanly without overlapping the search icon, and tighten filter bar spacing.
+
+### Added
+- **Per-plugin settings persistence:** Modular `pluginStorage` layer namespaced by `plugin_id` (`pf_plugin_settings_<id>`) with one-click **Reset** to plugin defaults.
+- **Windows portable build:** Single-file `ProbeForge-<tag>-windows-x64-portable.exe` published alongside the NSIS `-setup.exe` installer (dropped redundant `.msi`).
+
+### Changed
+- Upgraded GitHub Actions workflows to Node 24-native `actions/checkout@v5` and `actions/setup-node@v5`.
+- Re-enabled `macos-latest` (ARM64) as a non-blocking release job (`continue-on-error: true`) and added manual `workflow_dispatch` support for re-running individual tags.
+
 ## [1.0.0] - 2026-12-24
 
 ### Added

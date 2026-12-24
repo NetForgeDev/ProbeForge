@@ -32,6 +32,7 @@ import { AppRail } from "./components/AppRail";
 import { CoreManagerView } from "./components/CoreManagerView";
 import { HistoryView } from "./components/HistoryView";
 import { ResultsTable } from "./components/ResultsTable";
+import { loadPluginSettings, resetPluginSettings, savePluginSettings } from "./pluginStorage";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { isRtl, phaseLabel, t } from "./i18n";
 import {
@@ -76,6 +77,19 @@ function mergeResults(prev: ScanResult[], batch: ScanResult[]): ScanResult[] {
   return [...map.values()].sort((a, b) => b.score - a.score);
 }
 
+const CLOUDFLARE_PLUGIN_ID = "cloudflare-edge";
+
+function loadSavedSettings(): ScanSettings {
+  return loadPluginSettings(CLOUDFLARE_PLUGIN_ID, DEFAULT_SETTINGS, (defs, saved) => ({
+    ...defs,
+    ...saved,
+    weights: { ...defs.weights, ...(saved.weights ?? {}) },
+    tls: { ...defs.tls, ...(saved.tls ?? {}) },
+    core: { ...defs.core, ...(saved.core ?? {}) },
+  }));
+}
+
+export function App() {
 export function App() {
   const [lang, setLang] = useState<Lang>(() =>
     localStorage.getItem("pf_lang") === "fa" ? "fa" : "en",
@@ -92,7 +106,7 @@ export function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
-  const [settings, setSettings] = useState<ScanSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<ScanSettings>(loadSavedSettings);
   const [phase, setPhase] = useState<ScanPhase>("idle");
   const [progress, setProgress] = useState<ScanProgress>(INITIAL_PROGRESS);
   const [results, setResults] = useState<ScanResult[]>([]);
@@ -120,6 +134,15 @@ export function App() {
   useEffect(() => {
     localStorage.setItem("pf_theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    savePluginSettings(CLOUDFLARE_PLUGIN_ID, settings);
+  }, [settings]);
+
+  const handleResetSettings = () => {
+    resetPluginSettings(CLOUDFLARE_PLUGIN_ID);
+    setSettings(DEFAULT_SETTINGS);
+  };
 
   useEffect(() => {
     localStorage.setItem("pf_auto_update", String(autoCheckUpdates));
@@ -354,6 +377,7 @@ export function App() {
               coreInfo={coreInfo}
               downloadingCore={downloadingCore}
               onChange={setSettings}
+              onReset={handleResetSettings}
               onDownloadCore={handleDownloadCore}
             />
 
@@ -665,7 +689,7 @@ export function App() {
                     className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    v1.0.0
+                    v1.0.1
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>

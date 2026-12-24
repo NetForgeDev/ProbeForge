@@ -102,20 +102,20 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between gap-3 px-5 py-3">
-        <div className="relative w-72">
+        <div className="relative max-w-sm flex-1">
           <Search
-            className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 start-2.5"
+            className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 start-3"
             style={{ color: "var(--text-muted)" }}
           />
           <input
             type="text"
-            className="pf-input ps-8"
+            className="pf-input ps-9"
             placeholder={t(lang, "searchPlaceholder")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <span className="font-mono-num text-xs" style={{ color: "var(--text-muted)" }}>
+        <span className="font-mono-num shrink-0 text-xs" style={{ color: "var(--text-muted)" }}>
           {filtered.length} / {results.length}
         </span>
       </div>

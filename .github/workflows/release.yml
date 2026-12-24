@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build (e.g. v1.0.1)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -19,34 +25,46 @@ jobs:
             cli_target: x86_64-pc-windows-msvc
             cli_bin: probeforge.exe
             cli_asset: probeforge-cli-windows-x64.exe
+            portable_bin: probeforge-desktop.exe
+            portable_asset: probeforge-windows-x64-portable.exe
+            optional: false
           - platform: ubuntu-22.04
             args: ""
             cli_target: x86_64-unknown-linux-gnu
             cli_bin: probeforge
             cli_asset: probeforge-cli-linux-x64
-          # Uncomment when macOS runners are available without long queues:
-          # - platform: macos-latest
-          #   args: --target aarch64-apple-darwin
-          #   cli_target: aarch64-apple-darwin
-          #   cli_bin: probeforge
-          #   cli_asset: probeforge-cli-macos-arm64
+            portable_bin: ""
+            portable_asset: ""
+            optional: false
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin
+            cli_target: aarch64-apple-darwin
+            cli_bin: probeforge
+            cli_asset: probeforge-cli-macos-arm64
+            portable_bin: ""
+            portable_asset: ""
+            optional: true
 
     runs-on: ${{ matrix.platform }}
-    timeout-minutes: 25
+    timeout-minutes: 45
+    continue-on-error: ${{ matrix.optional }}
     steps:
       - name: Checkout repository with full tag history
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
 
-      - name: Read release notes from annotated Git tag
+      - name: Resolve release tag and notes from annotated Git tag
         id: tag_notes
         shell: bash
         run: |
-          BODY="$(git tag -l --format='%(contents)' "${GITHUB_REF_NAME}")"
+          TAG="${{ inputs.tag || github.ref_name }}"
+          BODY="$(git tag -l --format='%(contents)' "$TAG")"
           if [ -z "$BODY" ]; then
-            BODY="Release ${GITHUB_REF_NAME}. See CHANGELOG.md for details."
+            BODY="Release ${TAG}. See CHANGELOG.md for details."
           fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           {
             echo "body<<EOF_RELEASE_NOTES"
             echo "$BODY"
@@ -54,7 +72,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
@@ -82,13 +100,24 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: crates/nf-desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "ProbeForge ${{ github.ref_name }}"
+          tagName: ${{ steps.tag_notes.outputs.tag }}
+          releaseName: "ProbeForge ${{ steps.tag_notes.outputs.tag }}"
           releaseBody: ${{ steps.tag_notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: false
           args: ${{ matrix.args }}
+
+      - name: Upload Windows portable single-file executable
+        if: matrix.portable_bin != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag_notes.outputs.tag }}"
+          OUT="ProbeForge-${TAG}-windows-x64-portable.exe"
+          cp "target/release/${{ matrix.portable_bin }}" "$OUT"
+          gh release upload "$TAG" "$OUT" --clobber
 
       - name: Build standalone CLI binary
         run: cargo build --release -p nf-cli --target ${{ matrix.cli_target }}
@@ -98,5 +127,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          TAG="${{ steps.tag_notes.outputs.tag }}"
           cp "target/${{ matrix.cli_target }}/release/${{ matrix.cli_bin }}" "${{ matrix.cli_asset }}"
-          gh release upload "${{ github.ref_name }}" "${{ matrix.cli_asset }}" --clobber
+          gh release upload "$TAG" "${{ matrix.cli_asset }}" --clobber

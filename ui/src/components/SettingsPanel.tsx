@@ -28,6 +28,7 @@ interface SettingsPanelProps {
   coreInfo: InstalledCoreInfo | null;
   downloadingCore: boolean;
   onChange: (next: ScanSettings) => void;
+  onReset: () => void;
   onDownloadCore: () => void;
 }
 
@@ -62,6 +63,7 @@ export function SettingsPanel({
   coreInfo,
   downloadingCore,
   onChange,
+  onReset,
   onDownloadCore,
 }: SettingsPanelProps) {
   const [tab, setTab] = useState<SidebarTab>("general");
@@ -83,6 +85,12 @@ export function SettingsPanel({
     const next = [...CLOUDFLARE_DEFAULT_CIDRS];
     setCidrText(next.join("\n"));
     update({ custom_cidrs: next });
+  };
+
+  const handleResetAll = () => {
+    onReset();
+    setCidrText(CLOUDFLARE_DEFAULT_CIDRS.join("\n"));
+    setSniPoolText(DEFAULT_SNI_CANDIDATES.join("\n"));
   };
 
   const tabBtn = (id: SidebarTab, label: string, Icon: typeof SlidersHorizontal) => {
@@ -174,9 +182,22 @@ export function SettingsPanel({
         {tab === "general" && (
           <>
             <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
-                {t(lang, "mode")}
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                  {t(lang, "mode")}
+                </span>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={handleResetAll}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                  style={{ background: "var(--bg-elevated)", color: "var(--text-muted)" }}
+                  title={lang === "fa" ? "بازگشت به تنظیمات پیش‌فرض" : "Reset plugin settings to defaults"}
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  <span>{lang === "fa" ? "بازنشانی" : "Reset"}</span>
+                </button>
+              </div>
               <div
                 className="flex gap-1 rounded-lg p-1"
                 style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}

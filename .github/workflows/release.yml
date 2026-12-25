@@ -60,7 +60,7 @@ jobs:
         shell: bash
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
-          BODY="$(git tag -l --format='%(contents)' "$TAG")"
+          BODY="$(git tag -l --format='%(contents)' "$TAG" | awk '/^-----BEGIN .*SIGNATURE-----$/{skip=1; next} /^-----END .*SIGNATURE-----$/{skip=0; next} !skip' | awk '{lines[NR]=$0; if ($0 ~ /[^[:space:]]/) last=NR} END{for (i=1; i<=last; i++) print lines[i]}')"
           if [ -z "$BODY" ]; then
             BODY="Release ${TAG}. See CHANGELOG.md for details."
           fi

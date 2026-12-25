@@ -856,7 +856,7 @@ export function App() {
                     className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    v1.2.0
+                    v1.3.0
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>

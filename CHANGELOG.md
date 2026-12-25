@@ -3,6 +3,15 @@
 All notable changes to **ProbeForge** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-25
+
+### Added
+- **1-Click Full CDN Profiles (`cdnProfiles.ts`):** Switch seamlessly between **Cloudflare**, **Fastly**, **Gcore**, **AWS CloudFront**, and **Akamai** inside the `Targets` tab—each profile fetches live official CIDR ranges and automatically applies optimal `SNI`, `Host`, `SNI Fallback Pool`, `Edge Trace`, `Throughput`, ports, timeout, and PoP filter settings.
+- **Akamai Edge support:** Added live official TechDocs IPv4/IPv6 CIDR fetcher with verified 6-CIDR stable-edge fallback (`2.16.0.0/13`, `23.0.0.0/12`, `23.32.0.0/11`, `23.192.0.0/11`, `95.100.0.0/15`, `184.24.0.0/13`), ideal for domain fronting workflows such as Psiphon.
+
+### Fixed
+- **Release CI & clean notes:** Added a dedicated `prepare-release` job in GitHub Actions to create releases via `gh release create` prior to matrix builds and automatically strip SSH/PGP signature blocks from annotated tag notes.
+
 ## [1.2.0] - 2026-12-25
 
 ### Added

@@ -9,6 +9,13 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { fetchCdnRanges, type CdnProvider } from "../api";
+import {
+  applyCdnProfile,
+  CDN_PROFILES,
+  getCdnProfile,
+  loadActiveCdn,
+  saveActiveCdn,
+} from "../cdnProfiles";
 import { presetLabel, t } from "../i18n";
 import { ConfirmModal } from "./ConfirmModal";
 import {
@@ -73,6 +80,7 @@ export function SettingsPanel({
   const [pendingReset, setPendingReset] = useState<"all" | "cidrs" | null>(null);
   const [fetchingCdn, setFetchingCdn] = useState<CdnProvider | null>(null);
   const [cdnHint, setCdnHint] = useState<string | null>(null);
+  const [activeCdn, setActiveCdn] = useState<CdnProvider>(loadActiveCdn);
   const [sniPoolText, setSniPoolText] = useState(() =>
     (settings.tls.sni_candidates ?? DEFAULT_SNI_CANDIDATES).join("\n"),
   );
@@ -86,7 +94,7 @@ export function SettingsPanel({
   const v4Count = settings.custom_cidrs.filter((c) => !c.includes(":")).length;
   const v6Count = settings.custom_cidrs.length - v4Count;
 
-  const resetDefaultCidrs = () => {
+  const resetDefaultCidrs = () => { resetCdnToCloudflare();
     const next = [...CLOUDFLARE_DEFAULT_CIDRS];
     setCidrText(next.join("\n"));
     update({ custom_cidrs: next });
@@ -95,24 +103,28 @@ export function SettingsPanel({
   const handleResetAll = () => {
     onReset();
     setCidrText(CLOUDFLARE_DEFAULT_CIDRS.join("\n"));
-    setSniPoolText(DEFAULT_SNI_CANDIDATES.join("\n"));
+    setSniPoolText(DEFAULT_SNI_CANDIDATES.join("\n")); resetCdnToCloudflare();
+  };
+  const resetCdnToCloudflare = () => {
+    setActiveCdn("cloudflare");
+    saveActiveCdn("cloudflare");
+    setCdnHint(null);
   };
 
-  const handleFetchCdn = async (provider: CdnProvider) => {
+  const handleApplyCdnProfile = async (provider: CdnProvider) => {
     setFetchingCdn(provider);
     setCdnHint(null);
     try {
+      const profile = getCdnProfile(provider);
       const ranges = await fetchCdnRanges(provider);
+      const nextSettings = applyCdnProfile(settings, profile, ranges);
+      setActiveCdn(provider);
+      saveActiveCdn(provider);
       setCidrText(ranges.join("\n"));
-      update({ custom_cidrs: ranges });
+      setSniPoolText(profile.sniCandidates.join("\n"));
+      onChange(nextSettings);
       setCdnHint(
-        provider === "cloudflare"
-          ? lang === "fa"
-            ? `${ranges.length} رنج رسمی Cloudflare بارگذاری شد.`
-            : `Loaded ${ranges.length} official Cloudflare ranges.`
-          : lang === "fa"
-            ? `${ranges.length} رنج ${provider} بارگذاری شد. تیک Edge Trace را بردارید و SNI را روی دامنه همان CDN بگذارید.`
-            : `Loaded ${ranges.length} ${provider} ranges. Turn off Edge Trace and set SNI to a domain on ${provider}.`,
+        `${profile.label} (${ranges.length}): ${profile.note[lang]}`,
       );
     } catch (err: unknown) {
       setCdnHint(String(err));
@@ -464,30 +476,27 @@ export function SettingsPanel({
                   {v4Count} v4 · {v6Count} v6
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {(
-                  [
-                    ["cloudflare", "CF"],
-                    ["fastly", "Fastly"],
-                    ["gcore", "Gcore"],
-                    ["cloudfront", "CloudFront"],
-                  ] as [CdnProvider, string][]
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    disabled={disabled || fetchingCdn !== null}
-                    onClick={() => void handleFetchCdn(id)}
-                    className="rounded-md px-2 py-0.5 text-[10px] font-medium cursor-pointer disabled:opacity-50"
-                    style={{
-                      background: "var(--bg-panel)",
-                      color: "var(--text-secondary)",
-                      border: "1px solid var(--border-subtle)",
-                    }}
-                  >
-                    {fetchingCdn === id ? "…" : label}
-                  </button>
-                ))}
+              <div className="grid grid-cols-3 gap-1.5">
+                {CDN_PROFILES.map((profile) => {
+                  const selected = activeCdn === profile.id;
+                  return (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      disabled={disabled || fetchingCdn !== null}
+                      onClick={() => void handleApplyCdnProfile(profile.id)}
+                      title={profile.note[lang]}
+                      className="rounded-lg px-2 py-1 text-[10px] font-medium transition cursor-pointer disabled:opacity-50"
+                      style={{
+                        background: selected ? "var(--accent-soft)" : "var(--bg-panel)",
+                        color: selected ? "var(--accent)" : "var(--text-secondary)",
+                        border: `1px solid ${selected ? "var(--accent)" : "var(--border-subtle)"}`,
+                      }}
+                    >
+                      {fetchingCdn === profile.id ? "…" : profile.shortLabel}
+                    </button>
+                  );
+                })}
               </div>
               {cdnHint && (
                 <p className="text-[10px] leading-relaxed" style={{ color: "var(--accent)" }}>

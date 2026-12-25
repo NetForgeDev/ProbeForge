@@ -106,6 +106,41 @@ pub async fn fetch_cdn_ranges(provider: &str) -> Result<Vec<String>, String> {
             out.extend(list.regional);
             Ok(out)
         }
+        "akamai" => {
+            let mut out = Vec::new();
+            for url in [
+                "https://techdocs.akamai.com/property-manager/pdfs/akamai_ipv4_CIDRs.txt",
+                "https://techdocs.akamai.com/property-manager/pdfs/akamai_ipv6_CIDRs.txt",
+            ] {
+                if let Ok(resp) = client.get(url).send().await {
+                    if let Ok(ok_resp) = resp.error_for_status() {
+                        if let Ok(text) = ok_resp.text().await {
+                            out.extend(
+                                text.lines()
+                                    .map(str::trim)
+                                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                                    .map(ToOwned::to_owned),
+                            );
+                        }
+                    }
+                }
+            }
+            if out.is_empty() {
+                // Official consolidated Akamai Stable Edge IPv4 CIDRs (July 2025+).
+                out = [
+                    "2.16.0.0/13",
+                    "23.0.0.0/12",
+                    "23.32.0.0/11",
+                    "23.192.0.0/11",
+                    "95.100.0.0/15",
+                    "184.24.0.0/13",
+                ]
+                .into_iter()
+                .map(ToOwned::to_owned)
+                .collect();
+            }
+            Ok(out)
+        }
         other => Err(format!("unsupported CDN provider: '{other}'")),
     }
 }

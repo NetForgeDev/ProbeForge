@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 mod cdn_lists;
 mod plugins;
+mod range_store;
 mod updater;
 
 use plugins::{
@@ -161,6 +162,47 @@ async fn check_app_update() -> Result<AppUpdateInfo, String> {
 #[tauri::command]
 async fn fetch_cdn_ranges(provider: String) -> Result<Vec<String>, String> {
     cdn_lists::fetch_cdn_ranges(&provider).await
+}
+
+#[tauri::command]
+async fn list_range_datasets(
+    state: State<'_, AppState>,
+) -> Result<Vec<range_store::RangeDataset>, String> {
+    Ok(range_store::list_datasets(&state.storage).await)
+}
+
+#[tauri::command]
+async fn update_range_dataset(
+    state: State<'_, AppState>,
+    provider: String,
+) -> Result<range_store::RangeDataset, String> {
+    range_store::update_any_dataset(&state.storage, &provider).await
+}
+
+#[tauri::command]
+async fn update_all_range_datasets(
+    state: State<'_, AppState>,
+) -> Result<range_store::BulkUpdateReport, String> {
+    Ok(range_store::update_all_builtin(&state.storage).await)
+}
+
+#[tauri::command]
+async fn save_range_dataset(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    cidrs: Vec<String>,
+    source_url: Option<String>,
+) -> Result<range_store::RangeDataset, String> {
+    range_store::save_dataset(&state.storage, &id, &name, cidrs, source_url).await
+}
+
+#[tauri::command]
+async fn reset_or_delete_range_dataset(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<range_store::RangeDataset>, String> {
+    range_store::remove_override(&state.storage, &id).await
 }
 
 #[tauri::command]
@@ -520,6 +562,11 @@ fn main() {
             open_external_url,
             download_app_update,
             fetch_cdn_ranges,
+            list_range_datasets,
+            update_range_dataset,
+            update_all_range_datasets,
+            save_range_dataset,
+            reset_or_delete_range_dataset,
         ])
         .run(tauri::generate_context!());
 

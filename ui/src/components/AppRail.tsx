@@ -1,4 +1,4 @@
-import { Cpu, Globe, History, Settings, Zap } from "lucide-react";
+import { Cpu, Database, Globe, History, Settings, Zap } from "lucide-react";
 import { t, type TranslationKey } from "../i18n";
 import type { AppSection, Lang } from "../types";
 
@@ -10,6 +10,7 @@ interface AppRailProps {
 
 const ITEMS: { id: AppSection; labelKey: TranslationKey; Icon: typeof Globe }[] = [
   { id: "edge", labelKey: "navEdge", Icon: Globe },
+  { id: "ranges", labelKey: "navRanges", Icon: Database },
   { id: "warp", labelKey: "navWarp", Icon: Zap },
   { id: "cores", labelKey: "navCores", Icon: Cpu },
   { id: "history", labelKey: "navHistory", Icon: History },

@@ -7,8 +7,8 @@ import {
   Shield,
   SlidersHorizontal,
 } from "lucide-react";
-import { useState } from "react";
-import { fetchCdnRanges, type CdnProvider } from "../api";
+import { useEffect, useState } from "react";
+import { listRangeDatasets, type CdnProvider } from "../api";
 import {
   applyCdnProfile,
   CDN_PROFILES,
@@ -85,6 +85,14 @@ export function SettingsPanel({
     (settings.tls.sni_candidates ?? DEFAULT_SNI_CANDIDATES).join("\n"),
   );
 
+  useEffect(() => {
+    setCidrText(settings.custom_cidrs.join("\n"));
+  }, [settings.custom_cidrs]);
+
+  useEffect(() => {
+    setSniPoolText((settings.tls.sni_candidates ?? DEFAULT_SNI_CANDIDATES).join("\n"));
+  }, [settings.tls.sni_candidates]);
+
   const update = (patch: Partial<ScanSettings>) => onChange({ ...settings, ...patch });
   const updateTls = (patch: Partial<ScanSettings["tls"]>) =>
     onChange({ ...settings, tls: { ...settings.tls, ...patch } });
@@ -116,16 +124,28 @@ export function SettingsPanel({
     setCdnHint(null);
     try {
       const profile = getCdnProfile(provider);
-      const ranges = await fetchCdnRanges(provider);
-      const nextSettings = applyCdnProfile(settings, profile, ranges);
+      // Offline-first: read local SQLite override or embedded release snapshot; never block on internet.
+      const datasets = await listRangeDatasets();
+      const matched = datasets.find((d) => d.id === provider);
+      const ranges = matched?.cidrs ?? [];
+      const nextSettings = applyCdnProfile(
+        settings,
+        profile,
+        ranges.length > 0 ? ranges : settings.custom_cidrs,
+      );
       setActiveCdn(provider);
       saveActiveCdn(provider);
-      setCidrText(ranges.join("\n"));
-      setSniPoolText(profile.sniCandidates.join("\n"));
       onChange(nextSettings);
-      setCdnHint(
-        `${profile.label} (${ranges.length}): ${profile.note[lang]}`,
-      );
+      if (ranges.length > 0) {
+        const src = matched?.source === "updated" ? "updated" : "bundled";
+        setCdnHint(`${profile.label} (${ranges.length}, ${src}): ${profile.note[lang]}`);
+      } else {
+        setCdnHint(
+          lang === "fa"
+            ? `${profile.label}: تنظیمات اعمال شد. رنجی ذخیره نشده؛ از تب IP Ranges بروزرسانی کنید.`
+            : `${profile.label}: settings applied. No cached ranges yet — update from IP Ranges when online.`,
+        );
+      }
     } catch (err: unknown) {
       setCdnHint(String(err));
     } finally {

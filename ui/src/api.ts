@@ -174,6 +174,52 @@ export async function fetchCdnRanges(provider: CdnProvider): Promise<string[]> {
   return invoke<string[]>("fetch_cdn_ranges", { provider });
 }
 
+export interface RangeDataset {
+  id: string;
+  name: string;
+  builtin: boolean;
+  source: "bundled" | "updated" | "custom" | string;
+  updated_at: number;
+  cidrs: string[];
+  source_url: string | null;
+}
+
+export interface BulkUpdateReport {
+  datasets: RangeDataset[];
+  updated_ids: string[];
+  failed: Record<string, string>;
+}
+
+export async function listRangeDatasets(): Promise<RangeDataset[]> {
+  return invoke<RangeDataset[]>("list_range_datasets");
+}
+
+export async function updateRangeDataset(provider: string): Promise<RangeDataset> {
+  return invoke<RangeDataset>("update_range_dataset", { provider });
+}
+
+export async function updateAllRangeDatasets(): Promise<BulkUpdateReport> {
+  return invoke<BulkUpdateReport>("update_all_range_datasets");
+}
+
+export async function saveRangeDataset(
+  id: string,
+  name: string,
+  cidrs: string[],
+  sourceUrl: string | null,
+): Promise<RangeDataset> {
+  return invoke<RangeDataset>("save_range_dataset", {
+    id,
+    name,
+    cidrs,
+    sourceUrl,
+  });
+}
+
+export async function resetOrDeleteRangeDataset(id: string): Promise<RangeDataset[]> {
+  return invoke<RangeDataset[]>("reset_or_delete_range_dataset", { id });
+}
+
 export async function onScanEvent(
   handler: (event: ScanEvent) => void,
 ): Promise<UnlistenFn> {

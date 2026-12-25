@@ -3,6 +3,15 @@
 All notable changes to **ProbeForge** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-25
+
+### Added
+- **Offline-first Shared IP Range Manager (`IP Ranges` tab):** Manage built-in CDN snapshots (`Cloudflare`, `Fastly`, `Gcore`, `CloudFront`, `Akamai`) and create **unlimited custom range lists** with an optional HTTPS auto-update `source_url`, `.txt` Import/Export, `Update` / `Update All`, and one-click `Use` in scanner. Stored in namespaced SQLite (`__ranges__`) so all current and future plugins share the same store.
+- **Bundled offline snapshots in every release:** Embedded `data/ranges/default_ranges.json` via `include_str!` and added a best-effort refresh step inside `.github/workflows/release.yml` so every release ships fresh official CDN ranges automatically.
+
+### Fixed
+- **Instant offline CDN profile switching:** Switching CDN profiles now applies optimal settings and local/bundled ranges immediately without failing or waiting on blocked external endpoints.
+
 ## [1.3.0] - 2026-12-25
 
 ### Added

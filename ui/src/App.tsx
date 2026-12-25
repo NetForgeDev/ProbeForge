@@ -33,6 +33,8 @@ import { ExportModal } from "./components/ExportModal";
 import { AppRail } from "./components/AppRail";
 import { CoreManagerView } from "./components/CoreManagerView";
 import { HistoryView } from "./components/HistoryView";
+import { RangesManagerView } from "./components/RangesManagerView";
+import { applyCdnProfile, CDN_PROFILES, saveActiveCdn } from "./cdnProfiles";
 import { ResultsTable } from "./components/ResultsTable";
 import { loadPluginSettings, resetPluginSettings, savePluginSettings } from "./pluginStorage";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -638,6 +640,22 @@ export function App() {
           />
         )}
 
+        {section === "ranges" && (
+          <RangesManagerView
+            lang={lang}
+            onUseDataset={(ds) => {
+              const matched = CDN_PROFILES.find((p) => p.id === ds.id);
+              if (matched) {
+                saveActiveCdn(matched.id);
+                setSettings((prev) => applyCdnProfile(prev, matched, ds.cidrs));
+              } else {
+                setSettings((prev) => ({ ...prev, custom_cidrs: ds.cidrs }));
+              }
+              setSection("edge");
+            }}
+          />
+        )}
+
         {section === "warp" && (
           <main className="flex flex-1 flex-col items-center justify-center gap-3 p-12 text-center">
             <div
@@ -856,7 +874,7 @@ export function App() {
                     className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    v1.3.0
+                    v1.4.0
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>

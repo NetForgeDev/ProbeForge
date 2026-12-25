@@ -41,6 +41,7 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [popFilter, setPopFilter] = useState<string>("");
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
+  const [copiedBulk, setCopiedBulk] = useState(false);
 
   const availablePops = useMemo(() => {
     const set = new Set<string>();
@@ -78,6 +79,23 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
     await navigator.clipboard.writeText(ip);
     setCopiedIp(ip);
     setTimeout(() => setCopiedIp((cur) => (cur === ip ? null : cur)), 1400);
+  };
+
+  const coreOkCount = useMemo(
+    () => results.filter((r) => r.verified_by_core).length,
+    [results],
+  );
+
+  const handleCopyBulk = async () => {
+    const targetRows =
+      coreOkCount > 0 && statusFilter !== "l4"
+        ? filtered.filter((r) => r.verified_by_core)
+        : filtered;
+    const text = targetRows.map((r) => r.candidate.ip).join("\n");
+    if (!text) return;
+    await navigator.clipboard.writeText(text);
+    setCopiedBulk(true);
+    setTimeout(() => setCopiedBulk(false), 1500);
   };
 
   if (results.length === 0) {
@@ -174,6 +192,30 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
             ))}
           </select>
         )}
+
+        <button
+          type="button"
+          onClick={() => void handleCopyBulk()}
+          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer transition"
+          style={{
+            background: copiedBulk ? "var(--success-soft)" : "var(--bg-elevated)",
+            color: copiedBulk ? "var(--success)" : "var(--text-secondary)",
+            border: "1px solid var(--border-subtle)",
+          }}
+        >
+          {copiedBulk ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+          <span>
+            {copiedBulk
+              ? t(lang, "copied")
+              : coreOkCount > 0 && statusFilter !== "l4"
+                ? lang === "fa"
+                  ? `کپی OK (${filtered.filter((r) => r.verified_by_core).length})`
+                  : `Copy OK (${filtered.filter((r) => r.verified_by_core).length})`
+                : lang === "fa"
+                  ? `کپی لیست (${filtered.length})`
+                  : `Copy List (${filtered.length})`}
+          </span>
+        </button>
 
         <span className="font-mono-num ms-auto shrink-0 text-xs" style={{ color: "var(--text-muted)" }}>
           {filtered.length} / {results.length}

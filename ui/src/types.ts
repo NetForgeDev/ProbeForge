@@ -163,6 +163,10 @@ export interface ScanProgress {
   core_checked?: number;
   core_ok?: number;
   core_failed?: number;
+  round?: number;
+  cumulative_scanned?: number;
+  total_space?: number;
+  has_ipv6_space?: boolean;
 }
 
 export type ScanEvent =

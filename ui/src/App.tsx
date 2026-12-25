@@ -66,6 +66,10 @@ const INITIAL_PROGRESS: ScanProgress = {
   core_checked: 0,
   core_ok: 0,
   core_failed: 0,
+  round: 0,
+  cumulative_scanned: 0,
+  total_space: 0,
+  has_ipv6_space: false,
 };
 
 const ACTIVE_PHASES = new Set<ScanPhase>([
@@ -81,8 +85,16 @@ function mergeResults(prev: ScanResult[], batch: ScanResult[], maxKept = 250): S
   const map = new Map<string, ScanResult>();
   for (const r of prev) map.set(`${r.candidate.ip}:${r.candidate.port}`, r);
   for (const r of batch) map.set(`${r.candidate.ip}:${r.candidate.port}`, r);
-  const sorted = [...map.values()].sort((a, b) => b.score - a.score);
-  return sorted.length > maxKept ? sorted.slice(0, maxKept) : sorted;
+  const sorted = [...map.values()].sort((a, b) => {
+    if (a.verified_by_core !== b.verified_by_core) {
+      return a.verified_by_core ? -1 : 1;
+    }
+    return b.score - a.score;
+  });
+  // Never evict verified `Core: OK` entries during long continuous scans.
+  const okCount = sorted.filter((r) => r.verified_by_core).length;
+  const keep = Math.max(maxKept, okCount);
+  return sorted.length > keep ? sorted.slice(0, keep) : sorted;
 }
 
 const CLOUDFLARE_PLUGIN_ID = "cloudflare-edge";
@@ -208,6 +220,10 @@ export function App() {
                   core_checked: ev.core_checked ?? prev.core_checked,
                   core_ok: ev.core_ok ?? prev.core_ok,
                   core_failed: ev.core_failed ?? prev.core_failed,
+                  round: ev.round ?? prev.round,
+                  cumulative_scanned: ev.cumulative_scanned ?? prev.cumulative_scanned,
+                  total_space: ev.total_space ?? prev.total_space,
+                  has_ipv6_space: ev.has_ipv6_space ?? prev.has_ipv6_space,
                 },
           );
           break;
@@ -444,6 +460,16 @@ export function App() {
             const coreTotal = coreChecked + coreInFlight + coreQueued;
             if (settings.mode !== "real_core" && coreTotal === 0) return null;
             if (coreTotal === 0 && !running) return null;
+            const roundNum = progress.round ?? 0;
+            const totalScanned = progress.cumulative_scanned ?? 0;
+            const totalSpace = progress.total_space ?? 0;
+            const showRound = settings.continuous_scan && (running || roundNum > 0);
+            const remainingLabel =
+              totalSpace > 0
+                ? `${Math.max(0, totalSpace - totalScanned).toLocaleString()} left${progress.has_ipv6_space ? " + v6" : ""}`
+                : progress.has_ipv6_space
+                  ? "∞ (IPv6)"
+                  : "";
             const corePct = coreTotal > 0 ? Math.min(100, Math.round((coreChecked / coreTotal) * 100)) : 0;
 
             return (
@@ -469,6 +495,15 @@ export function App() {
                   <span style={{ color: "var(--text-muted)" }}>
                     {coreQueued} {lang === "fa" ? "در صف" : "queued"}
                   </span>
+                  {showRound && (
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[10px]"
+                      style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                    >
+                      R#{roundNum || 1} · {totalScanned.toLocaleString()} {lang === "fa" ? "اسکن‌شده" : "scanned"}
+                      {remainingLabel ? ` · ${remainingLabel}` : ""}
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <div
@@ -821,7 +856,7 @@ export function App() {
                     className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    v1.1.1
+                    v1.2.0
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>

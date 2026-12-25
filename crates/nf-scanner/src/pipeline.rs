@@ -139,6 +139,27 @@ impl ScanOrchestrator {
         let mut seen_global: HashSet<(IpAddr, u16)> = HashSet::new();
         let mut passed: Vec<ScanResult> = Vec::new();
         let mut round: usize = 0;
+        let mut cumulative_scanned: usize = 0;
+        let (total_space, has_ipv6_space) = if self.settings.custom_cidrs.is_empty() {
+            let defaults: Vec<String> = nf_targets::CLOUDFLARE_IPV4_CIDRS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            let (v4_space, _) = nf_targets::count_ipv4_space(&defaults, self.settings.ports.len());
+            (
+                v4_space,
+                !matches!(self.settings.ip_version, nf_config::IpVersionMode::V4Only),
+            )
+        } else {
+            let (v4_space, has_v6) = nf_targets::count_ipv4_space(
+                &self.settings.custom_cidrs,
+                self.settings.ports.len(),
+            );
+            let show_v4 = !matches!(self.settings.ip_version, nf_config::IpVersionMode::V6Only);
+            let show_v6 =
+                has_v6 && !matches!(self.settings.ip_version, nf_config::IpVersionMode::V4Only);
+            (if show_v4 { v4_space } else { 0 }, show_v6)
+        };
 
         loop {
             if cancel.is_cancelled() || stop_signal.is_cancelled() {
@@ -218,16 +239,18 @@ impl ScanOrchestrator {
                     &core_counters,
                     &mut core_submitted,
                     core_submit_limit,
+                    round,
+                    &mut cumulative_scanned,
+                    total_space,
+                    has_ipv6_space,
                 )
                 .await;
 
             match round_res {
                 Ok(round_passed) => {
-                    passed.extend(round_passed);
+                    merge_verified_into(&mut passed, round_passed);
                     self.score_and_sort(&mut passed);
-                    if passed.len() > max_kept {
-                        passed.truncate(max_kept);
-                    }
+                    truncate_protecting_verified(&mut passed, max_kept);
                 }
                 Err(CoreError::Cancelled) if (continuous || stop_signal.is_cancelled()) => break,
                 Err(err) => return Err(err),
@@ -309,9 +332,7 @@ impl ScanOrchestrator {
         }
 
         self.score_and_sort(&mut passed);
-        if passed.len() > max_kept {
-            passed.truncate(max_kept);
-        }
+        truncate_protecting_verified(&mut passed, max_kept);
 
         emit_event(
             &event_tx,
@@ -364,6 +385,10 @@ impl ScanOrchestrator {
         core_counters: &Option<Arc<CoreLiveCounters>>,
         core_submitted: &mut usize,
         core_submit_limit: usize,
+        round: usize,
+        cumulative_scanned: &mut usize,
+        total_space: u64,
+        has_ipv6_space: bool,
     ) -> CoreResult<Vec<ScanResult>> {
         let mut total = candidates.len();
         let use_pruner = self.settings.enable_pruner && !self.settings.whitelist_hunt;
@@ -474,6 +499,7 @@ impl ScanOrchestrator {
             };
 
             processed = processed.saturating_add(1);
+            *cumulative_scanned = cumulative_scanned.saturating_add(1);
             limiter.record(early_failure);
 
             if res.failure_reason.is_none() {
@@ -563,6 +589,10 @@ impl ScanOrchestrator {
                     in_flight: join_set.len(),
                     current_concurrency: limiter.current(),
                     elapsed_ms: started.elapsed().as_millis() as u64,
+                    round,
+                    cumulative_scanned: *cumulative_scanned,
+                    total_space,
+                    has_ipv6_space,
                     ..ScanProgress::default()
                 };
                 if let Some(ref c) = core_counters {
@@ -583,6 +613,10 @@ impl ScanOrchestrator {
             in_flight: 0,
             current_concurrency: limiter.current(),
             elapsed_ms: started.elapsed().as_millis() as u64,
+            round,
+            cumulative_scanned: *cumulative_scanned,
+            total_space,
+            has_ipv6_space,
             ..ScanProgress::default()
         };
         if let Some(ref c) = core_counters {
@@ -647,7 +681,20 @@ impl ScanOrchestrator {
         for res in results.iter_mut() {
             res.score = self.scorer.score(res);
         }
-        results.sort_by(|a, b| b.score.total_cmp(&a.score));
+        results.sort_by(|a, b| {
+            b.verified_by_core
+                .cmp(&a.verified_by_core)
+                .then_with(|| b.score.total_cmp(&a.score))
+        });
+    }
+}
+
+/// Truncates `results` to `max_kept` while never dropping `verified_by_core` entries.
+fn truncate_protecting_verified(results: &mut Vec<ScanResult>, max_kept: usize) {
+    let ok_count = results.iter().filter(|r| r.verified_by_core).count();
+    let keep = max_kept.max(ok_count);
+    if results.len() > keep {
+        results.truncate(keep);
     }
 }
 

@@ -1,5 +1,5 @@
 import { Check, Copy, Download, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { exportResults } from "../api";
 import { t } from "../i18n";
 import type { ExportFormat, Lang, ScanResult } from "../types";
@@ -21,15 +21,22 @@ const FORMATS: { id: ExportFormat; label: string; ext: string }[] = [
 
 export function ExportModal({ lang, open, results, uriTemplate, onClose }: ExportModalProps) {
   const [format, setFormat] = useState<ExportFormat>("txt");
+  const [scope, setScope] = useState<"all" | "core">("all");
   const [preview, setPreview] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const coreOkResults = useMemo(
+    () => results.filter((r) => r.verified_by_core),
+    [results],
+  );
+  const scopedResults = scope === "core" ? coreOkResults : results;
 
   useEffect(() => {
     if (!open) return;
     let active = true;
     setError(null);
-    exportResults(results, format, uriTemplate)
+    exportResults(scopedResults, format, uriTemplate)
       .then((text) => {
         if (active) setPreview(text);
       })
@@ -42,7 +49,7 @@ export function ExportModal({ lang, open, results, uriTemplate, onClose }: Expor
     return () => {
       active = false;
     };
-  }, [format, open, results, uriTemplate]);
+  }, [format, open, scopedResults, uriTemplate]);
 
   if (!open) return null;
 
@@ -81,24 +88,54 @@ export function ExportModal({ lang, open, results, uriTemplate, onClose }: Expor
           </button>
         </div>
 
-        <div className="flex gap-1.5">
-          {FORMATS.map((f) => {
-            const active = format === f.id;
-            return (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFormat(f.id)}
-                className="rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer"
-                style={{
-                  background: active ? "var(--accent)" : "var(--bg-elevated)",
-                  color: active ? "#fff" : "var(--text-secondary)",
-                }}
-              >
-                {f.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex gap-1.5">
+            {FORMATS.map((f) => {
+              const active = format === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFormat(f.id)}
+                  className="rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer"
+                  style={{
+                    background: active ? "var(--accent)" : "var(--bg-elevated)",
+                    color: active ? "#fff" : "var(--text-secondary)",
+                  }}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+          <div
+            className="flex gap-1 rounded-lg p-0.5"
+            style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+          >
+            <button
+              type="button"
+              onClick={() => setScope("all")}
+              className="rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+              style={{
+                background: scope === "all" ? "var(--accent-soft)" : "transparent",
+                color: scope === "all" ? "var(--accent)" : "var(--text-muted)",
+              }}
+            >
+              {lang === "fa" ? `همه (${results.length})` : `All (${results.length})`}
+            </button>
+            <button
+              type="button"
+              disabled={coreOkResults.length === 0}
+              onClick={() => setScope("core")}
+              className="rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-40"
+              style={{
+                background: scope === "core" ? "var(--success-soft)" : "transparent",
+                color: scope === "core" ? "var(--success)" : "var(--text-muted)",
+              }}
+            >
+              Core OK ({coreOkResults.length})
+            </button>
+          </div>
         </div>
 
         {error ? (

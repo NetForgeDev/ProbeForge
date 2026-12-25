@@ -8,6 +8,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { useState } from "react";
+import { fetchCdnRanges, type CdnProvider } from "../api";
 import { presetLabel, t } from "../i18n";
 import { ConfirmModal } from "./ConfirmModal";
 import {
@@ -70,6 +71,8 @@ export function SettingsPanel({
   const [tab, setTab] = useState<SidebarTab>("general");
   const [cidrText, setCidrText] = useState(() => settings.custom_cidrs.join("\n"));
   const [pendingReset, setPendingReset] = useState<"all" | "cidrs" | null>(null);
+  const [fetchingCdn, setFetchingCdn] = useState<CdnProvider | null>(null);
+  const [cdnHint, setCdnHint] = useState<string | null>(null);
   const [sniPoolText, setSniPoolText] = useState(() =>
     (settings.tls.sni_candidates ?? DEFAULT_SNI_CANDIDATES).join("\n"),
   );
@@ -93,6 +96,29 @@ export function SettingsPanel({
     onReset();
     setCidrText(CLOUDFLARE_DEFAULT_CIDRS.join("\n"));
     setSniPoolText(DEFAULT_SNI_CANDIDATES.join("\n"));
+  };
+
+  const handleFetchCdn = async (provider: CdnProvider) => {
+    setFetchingCdn(provider);
+    setCdnHint(null);
+    try {
+      const ranges = await fetchCdnRanges(provider);
+      setCidrText(ranges.join("\n"));
+      update({ custom_cidrs: ranges });
+      setCdnHint(
+        provider === "cloudflare"
+          ? lang === "fa"
+            ? `${ranges.length} رنج رسمی Cloudflare بارگذاری شد.`
+            : `Loaded ${ranges.length} official Cloudflare ranges.`
+          : lang === "fa"
+            ? `${ranges.length} رنج ${provider} بارگذاری شد. تیک Edge Trace را بردارید و SNI را روی دامنه همان CDN بگذارید.`
+            : `Loaded ${ranges.length} ${provider} ranges. Turn off Edge Trace and set SNI to a domain on ${provider}.`,
+      );
+    } catch (err: unknown) {
+      setCdnHint(String(err));
+    } finally {
+      setFetchingCdn(null);
+    }
   };
 
   const tabBtn = (id: SidebarTab, label: string, Icon: typeof SlidersHorizontal) => {
@@ -438,6 +464,36 @@ export function SettingsPanel({
                   {v4Count} v4 · {v6Count} v6
                 </span>
               </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    ["cloudflare", "CF"],
+                    ["fastly", "Fastly"],
+                    ["gcore", "Gcore"],
+                    ["cloudfront", "CloudFront"],
+                  ] as [CdnProvider, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    disabled={disabled || fetchingCdn !== null}
+                    onClick={() => void handleFetchCdn(id)}
+                    className="rounded-md px-2 py-0.5 text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                    style={{
+                      background: "var(--bg-panel)",
+                      color: "var(--text-secondary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    {fetchingCdn === id ? "…" : label}
+                  </button>
+                ))}
+              </div>
+              {cdnHint && (
+                <p className="text-[10px] leading-relaxed" style={{ color: "var(--accent)" }}>
+                  {cdnHint}
+                </p>
+              )}
               <textarea
                 rows={11}
                 disabled={disabled}

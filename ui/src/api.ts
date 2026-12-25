@@ -168,6 +168,12 @@ export async function downloadAppUpdate(
   });
 }
 
+export type CdnProvider = "cloudflare" | "fastly" | "gcore" | "cloudfront";
+
+export async function fetchCdnRanges(provider: CdnProvider): Promise<string[]> {
+  return invoke<string[]>("fetch_cdn_ranges", { provider });
+}
+
 export async function onScanEvent(
   handler: (event: ScanEvent) => void,
 ): Promise<UnlistenFn> {

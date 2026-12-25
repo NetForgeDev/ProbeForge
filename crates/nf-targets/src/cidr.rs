@@ -53,6 +53,37 @@ pub const CLOUDFLARE_IPV6_ACTIVE_PREFIXES: &[&str] = &[
     "2400:cb00:2048::/48",
 ];
 
+/// Computes `(usable_ipv4_endpoints, has_ipv6)` across `cidrs` multiplied by `port_count`.
+///
+/// Uses saturating arithmetic so large prefixes never overflow.
+pub fn count_ipv4_space(cidrs: &[String], port_count: usize) -> (u64, bool) {
+    let Ok(nets) = parse_cidrs(cidrs) else {
+        return (0, false);
+    };
+    let mut total_v4: u64 = 0;
+    let mut has_v6 = false;
+    for net in nets {
+        match net {
+            IpNet::V4(v4) => {
+                let prefix = v4.prefix_len();
+                let hosts = if prefix >= 32 {
+                    1u64
+                } else if prefix == 31 {
+                    2u64
+                } else {
+                    (1u64 << (32 - prefix)).saturating_sub(2)
+                };
+                total_v4 = total_v4.saturating_add(hosts);
+            }
+            IpNet::V6(_) => {
+                has_v6 = true;
+            }
+        }
+    }
+    let multiplier = port_count.max(1) as u64;
+    (total_v4.saturating_mul(multiplier), has_v6)
+}
+
 /// Parses CIDR strings (or bare IP literals normalized to `/32` or `/128`).
 pub fn parse_cidrs(entries: &[String]) -> CoreResult<Vec<IpNet>> {
     let mut nets = Vec::with_capacity(entries.len());

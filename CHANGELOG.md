@@ -3,6 +3,14 @@
 All notable changes to **ProbeForge** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-25
+
+### Added
+- **Protected `Core: OK` hits:** Both `nf-scanner` and the UI (`mergeResults`) now always retain every `verified_by_core` entry first, preventing unverified or failed rows from ever evicting good IPs during continuous scans.
+- **Cumulative continuous-scan counters:** Added `round`, `cumulative_scanned`, `total_space`, and `has_ipv6_space` to `ScanProgress` (plus `count_ipv4_space` in `nf-targets`) and displayed live `R# · scanned · left` progress alongside the Xray Pool strip.
+- **Bulk copy & scoped export:** Added one-click **`Copy OK` / `Copy List`** in `ResultsTable` and an **`All / Core OK`** scope toggle inside `ExportModal`.
+- **Live CDN range fetchers:** Added `cdn_lists.rs` (`fetch_cdn_ranges`) and quick loader buttons for **Cloudflare**, **Fastly**, **Gcore**, and **AWS CloudFront** right inside the `Targets` tab.
+
 ## [1.1.1] - 2026-12-24
 
 ### Fixed

@@ -147,11 +147,19 @@ pub fn spawn_core_verifier(
                     emit_core_progress(&event_tx, &worker_counters, started, closed).await;
 
                     stats.verified_results.extend(batch);
+                    // Always protect verified `Core: OK` hits from eviction in continuous scans.
                     if stats.verified_results.len() > keep_cap.saturating_mul(2) {
-                        stats
+                        stats.verified_results.sort_by(|a, b| {
+                            b.verified_by_core
+                                .cmp(&a.verified_by_core)
+                                .then_with(|| b.score.total_cmp(&a.score))
+                        });
+                        let ok_count = stats
                             .verified_results
-                            .sort_by(|a, b| b.score.total_cmp(&a.score));
-                        stats.verified_results.truncate(keep_cap);
+                            .iter()
+                            .filter(|r| r.verified_by_core)
+                            .count();
+                        stats.verified_results.truncate(keep_cap.max(ok_count));
                     }
 
                     if stop_after_ok > 0 && stats.total_ok >= stop_after_ok {

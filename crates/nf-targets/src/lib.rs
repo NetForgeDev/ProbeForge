@@ -14,8 +14,8 @@ use rand::SeedableRng;
 use tokio_util::sync::CancellationToken;
 
 pub use cidr::{
-    parse_cidrs, sample_ipv4, sample_ipv4_all_slash24s, sample_ipv4_stratified, sample_ipv6,
-    subnet_bucket_key, CLOUDFLARE_IPV4_CIDRS, CLOUDFLARE_IPV6_ACTIVE_PREFIXES,
+    count_ipv4_space, parse_cidrs, sample_ipv4, sample_ipv4_all_slash24s, sample_ipv4_stratified,
+    sample_ipv6, subnet_bucket_key, CLOUDFLARE_IPV4_CIDRS, CLOUDFLARE_IPV6_ACTIVE_PREFIXES,
     CLOUDFLARE_IPV6_CIDRS,
 };
 pub use pruner::SubnetPruner;

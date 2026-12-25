@@ -40,6 +40,14 @@ pub struct ScanProgress {
     pub core_ok: usize,
     #[serde(default)]
     pub core_failed: usize,
+    #[serde(default)]
+    pub round: usize,
+    #[serde(default)]
+    pub cumulative_scanned: usize,
+    #[serde(default)]
+    pub total_space: u64,
+    #[serde(default)]
+    pub has_ipv6_space: bool,
 }
 
 /// Typed event stream emitted by the scanner orchestrator.

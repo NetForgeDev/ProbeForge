@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+mod cdn_lists;
 mod plugins;
 mod updater;
 
@@ -155,6 +156,11 @@ fn list_plugins(state: State<'_, AppState>) -> Vec<PluginDescriptor> {
 #[tauri::command]
 async fn check_app_update() -> Result<AppUpdateInfo, String> {
     updater::check_app_update().await
+}
+
+#[tauri::command]
+async fn fetch_cdn_ranges(provider: String) -> Result<Vec<String>, String> {
+    cdn_lists::fetch_cdn_ranges(&provider).await
 }
 
 #[tauri::command]
@@ -513,6 +519,7 @@ fn main() {
             check_app_update,
             open_external_url,
             download_app_update,
+            fetch_cdn_ranges,
         ])
         .run(tauri::generate_context!());
 

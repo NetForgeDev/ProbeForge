@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build (e.g. v1.0.1)"
+        description: "Existing release tag to build (e.g. v1.2.0)"
         required: true
         type: string
 
@@ -15,7 +15,45 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository with full tag history
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Prepare clean release notes and create release if missing
+        id: meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          git tag -l --format='%(contents)' "$TAG" \
+            | awk '/^-----BEGIN .*SIGNATURE-----$/{skip=1; next} /^-----END .*SIGNATURE-----$/{skip=0; next} !skip' \
+            | awk '{lines[NR]=$0; if ($0 ~ /[^[:space:]]/) last=NR} END{for (i=1; i<=last; i++) print lines[i]}' \
+            > release_notes.md
+          if [ ! -s release_notes.md ]; then
+            echo "Release ${TAG}. See CHANGELOG.md for details." > release_notes.md
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; reusing it."
+          else
+            gh release create "$TAG" --verify-tag --title "ProbeForge ${TAG}" --notes-file release_notes.md
+          fi
+
   publish-tauri:
+    needs: prepare-release
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -26,7 +64,6 @@ jobs:
             cli_bin: probeforge.exe
             cli_asset: probeforge-cli-windows-x64.exe
             portable_bin: probeforge-desktop.exe
-            portable_asset: probeforge-windows-x64-portable.exe
             optional: false
           - platform: ubuntu-22.04
             args: ""
@@ -34,7 +71,6 @@ jobs:
             cli_bin: probeforge
             cli_asset: probeforge-cli-linux-x64
             portable_bin: ""
-            portable_asset: ""
             optional: false
           - platform: macos-15-intel
             args: --target aarch64-apple-darwin
@@ -42,34 +78,16 @@ jobs:
             cli_bin: probeforge
             cli_asset: probeforge-cli-macos-arm64
             portable_bin: ""
-            portable_asset: ""
             optional: true
 
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 45
     continue-on-error: ${{ matrix.optional }}
     steps:
-      - name: Checkout repository with full tag history
+      - name: Checkout tag
         uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
-          fetch-depth: 0
-
-      - name: Resolve release tag and notes from annotated Git tag
-        id: tag_notes
-        shell: bash
-        run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          BODY="$(git tag -l --format='%(contents)' "$TAG" | awk '/^-----BEGIN .*SIGNATURE-----$/{skip=1; next} /^-----END .*SIGNATURE-----$/{skip=0; next} !skip' | awk '{lines[NR]=$0; if ($0 ~ /[^[:space:]]/) last=NR} END{for (i=1; i<=last; i++) print lines[i]}')"
-          if [ -z "$BODY" ]; then
-            BODY="Release ${TAG}. See CHANGELOG.md for details."
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          {
-            echo "body<<EOF_RELEASE_NOTES"
-            echo "$BODY"
-            echo "EOF_RELEASE_NOTES"
-          } >> "$GITHUB_OUTPUT"
+          ref: ${{ needs.prepare-release.outputs.tag }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -94,15 +112,14 @@ jobs:
         working-directory: ui
         run: npm install
 
-      - name: Build desktop installer and publish release
+      - name: Build and upload desktop installer
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: crates/nf-desktop
-          tagName: ${{ steps.tag_notes.outputs.tag }}
-          releaseName: "ProbeForge ${{ steps.tag_notes.outputs.tag }}"
-          releaseBody: ${{ steps.tag_notes.outputs.body }}
+          tagName: ${{ needs.prepare-release.outputs.tag }}
+          releaseName: "ProbeForge ${{ needs.prepare-release.outputs.tag }}"
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: false
@@ -114,7 +131,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ steps.tag_notes.outputs.tag }}"
+          TAG="${{ needs.prepare-release.outputs.tag }}"
           OUT="ProbeForge-${TAG}-windows-x64-portable.exe"
           cp "target/release/${{ matrix.portable_bin }}" "$OUT"
           gh release upload "$TAG" "$OUT" --clobber
@@ -122,11 +139,11 @@ jobs:
       - name: Build standalone CLI binary
         run: cargo build --release -p nf-cli --target ${{ matrix.cli_target }}
 
-      - name: Upload standalone CLI binary to GitHub Release
+      - name: Upload standalone CLI binary
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ steps.tag_notes.outputs.tag }}"
+          TAG="${{ needs.prepare-release.outputs.tag }}"
           cp "target/${{ matrix.cli_target }}/release/${{ matrix.cli_bin }}" "${{ matrix.cli_asset }}"
           gh release upload "$TAG" "${{ matrix.cli_asset }}" --clobber

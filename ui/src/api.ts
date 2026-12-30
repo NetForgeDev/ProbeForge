@@ -8,8 +8,26 @@ import type {
   ScanSettings,
 } from "./types";
 
-export async function startScan(settings: ScanSettings): Promise<void> {
-  await invoke("start_scan", { settings });
+export async function startScan(settings: ScanSettings): Promise<number> {
+  return invoke<number>("start_scan", { settings });
+}
+
+export async function getDefaultSettings(): Promise<ScanSettings> {
+  return invoke<ScanSettings>("get_default_settings");
+}
+
+export async function exportPluginResults(
+  pluginId: string,
+  format: string,
+  results: ScanResult[],
+  settings: Record<string, unknown>,
+): Promise<string> {
+  return invoke<string>("export_plugin_results", {
+    pluginId,
+    format,
+    results,
+    settings,
+  });
 }
 
 export async function cancelScan(): Promise<void> {
@@ -27,6 +45,36 @@ export async function downloadXrayCore(
   return invoke<InstalledCoreInfo>("download_xray_core", {
     tag: tag || null,
     repo: repo || null,
+  });
+}
+
+export async function getInstalledUsque(): Promise<InstalledCoreInfo | null> {
+  return invoke<InstalledCoreInfo | null>("get_installed_usque");
+}
+
+export async function downloadUsqueCore(
+  tag?: string,
+  repo?: string,
+): Promise<InstalledCoreInfo> {
+  return invoke<InstalledCoreInfo>("download_usque_core", {
+    tag: tag || null,
+    repo: repo || null,
+  });
+}
+
+export async function getInstalledCustomCore(
+  engineId: string,
+): Promise<InstalledCoreInfo | null> {
+  return invoke<InstalledCoreInfo | null>("get_installed_custom_core", { engineId });
+}
+
+export async function downloadCustomCore(
+  engineId: string,
+  tag?: string,
+): Promise<InstalledCoreInfo> {
+  return invoke<InstalledCoreInfo>("download_custom_core", {
+    engineId,
+    tag: tag || null,
   });
 }
 
@@ -88,6 +136,14 @@ export interface PluginDescriptor {
     requires_proxy_core: boolean;
     columns: ColumnDef[];
     export_formats: { id: string; label: LocalizedText; file_extension: string }[];
+    external_cores?: {
+      engine_id: string;
+      name: LocalizedText;
+      description: LocalizedText;
+      github_repo: string;
+      asset_names: Record<string, string>;
+      binary_name: string;
+    }[];
   };
   schema: SettingField[];
   default_settings: Record<string, unknown>;
@@ -108,8 +164,8 @@ export async function listPlugins(): Promise<PluginDescriptor[]> {
 export async function runPlugin(
   pluginId: string,
   settings: Record<string, unknown>,
-): Promise<void> {
-  await invoke("run_plugin", { pluginId, settings });
+): Promise<number> {
+  return invoke<number>("run_plugin", { pluginId, settings });
 }
 
 export async function listHistory(

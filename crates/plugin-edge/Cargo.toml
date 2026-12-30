@@ -1,0 +1,21 @@
+[package]
+name = "plugin-edge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Built-in Edge/CDN IP scanner plugin implementing nf_core::ScannerPlugin."
+
+[dependencies]
+async-trait.workspace = true
+nf-config = { path = "../nf-config" }
+nf-core = { path = "../nf-core" }
+nf-engines = { path = "../nf-engines" }
+nf-export = { path = "../nf-export" }
+nf-probes = { path = "../nf-probes" }
+nf-scanner = { path = "../nf-scanner" }
+nf-targets = { path = "../nf-targets" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

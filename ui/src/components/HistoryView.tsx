@@ -10,10 +10,16 @@ import {
 import type { Lang, ScanResult } from "../types";
 import { ConfirmModal } from "./ConfirmModal";
 
+export interface HistoryPluginOption {
+  id: string;
+  label: string;
+}
+
 interface HistoryViewProps {
   lang: Lang;
   pluginId: string;
-  onLoadResults: (results: ScanResult[]) => void;
+  pluginOptions?: HistoryPluginOption[];
+  onLoadResults: (results: ScanResult[], pluginId: string) => void;
 }
 
 function formatDate(unixSecs: number, lang: Lang): string {
@@ -21,26 +27,37 @@ function formatDate(unixSecs: number, lang: Lang): string {
   return date.toLocaleString(lang === "fa" ? "fa-IR" : "en-US");
 }
 
-export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps) {
+export function HistoryView({
+  lang,
+  pluginId,
+  pluginOptions,
+  onLoadResults,
+}: HistoryViewProps) {
+  const [activePluginId, setActivePluginId] = useState(pluginId);
   const [sessions, setSessions] = useState<StoredSessionSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [previewRows, setPreviewRows] = useState<{ id: number; rows: ScanResult[] } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     { kind: "one"; id: number } | { kind: "all" } | null
   >(null);
+
+  const options: HistoryPluginOption[] = pluginOptions?.length
+    ? pluginOptions
+    : [{ id: pluginId, label: pluginId }];
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const items = await listHistory(pluginId, 50);
+      const items = await listHistory(activePluginId, 50);
       setSessions(items);
     } catch (err: unknown) {
       setError(String(err));
     } finally {
       setLoading(false);
     }
-  }, [pluginId]);
+  }, [activePluginId]);
 
   useEffect(() => {
     void refresh();
@@ -48,8 +65,13 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
 
   const handleOpen = async (id: number) => {
     try {
-      const res = await getHistoryResults(pluginId, id);
-      if (res) onLoadResults(res);
+      const res = await getHistoryResults(activePluginId, id);
+      if (!res) return;
+      if (activePluginId === "cloudflare-edge") {
+        onLoadResults(res, activePluginId);
+      } else {
+        setPreviewRows({ id, rows: res });
+      }
     } catch (err: unknown) {
       setError(String(err));
     }
@@ -57,7 +79,7 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
 
   const handleDelete = async (id: number) => {
     try {
-      await deleteHistorySession(pluginId, id);
+      await deleteHistorySession(activePluginId, id);
       setSessions((prev) => prev.filter((s) => s.id !== id));
     } catch (err: unknown) {
       setError(String(err));
@@ -66,7 +88,7 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
 
   const handleClearAll = async () => {
     try {
-      await clearHistory(pluginId);
+      await clearHistory(activePluginId);
       setSessions([]);
     } catch (err: unknown) {
       setError(String(err));
@@ -94,12 +116,28 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
           <h1 className="text-base font-semibold">
             {isFa ? "تاریخچه اسکن‌ها" : "Scan History"}
           </h1>
-          <span
-            className="font-mono-num rounded-md px-2 py-0.5 text-[11px]"
-            style={{ background: "var(--bg-elevated)", color: "var(--text-muted)" }}
-          >
-            {pluginId}
-          </span>
+          <div className="flex flex-wrap items-center gap-1">
+            {options.map((opt) => {
+              const active = activePluginId === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setPreviewRows(null);
+                    setActivePluginId(opt.id);
+                  }}
+                  className="rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+                  style={{
+                    background: active ? "var(--accent-soft)" : "var(--bg-elevated)",
+                    color: active ? "var(--accent)" : "var(--text-muted)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
         <div className="flex items-center gap-2">
           {sessions.length > 0 && (
@@ -131,6 +169,38 @@ export function HistoryView({ lang, pluginId, onLoadResults }: HistoryViewProps)
           style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
         >
           {error}
+        </div>
+      )}
+
+      {previewRows && (
+        <div
+          className="flex flex-col gap-2 rounded-2xl p-4"
+          style={{ background: "var(--bg-panel)", border: "1px solid var(--accent)" }}
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-mono-num text-xs font-semibold">
+              #{previewRows.id} · {previewRows.rows.length} {isFa ? "نتیجه" : "results"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreviewRows(null)}
+              className="rounded px-2 py-0.5 text-[11px] cursor-pointer"
+              style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+            >
+              {isFa ? "بستن" : "Close"}
+            </button>
+          </div>
+          <textarea
+            readOnly
+            rows={8}
+            value={previewRows.rows
+              .map(
+                (r) =>
+                  `${r.candidate.ip}:${r.candidate.port} | score=${r.score.toFixed(1)} | rtt=${(r.metrics.core_ttfb_ms ?? r.metrics.http_p50_ms)?.toFixed(1) ?? "-"}ms`,
+              )
+              .join("\n")}
+            className="pf-input pf-scroll font-mono-num text-[11px]"
+          />
         </div>
       )}
 

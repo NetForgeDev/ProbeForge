@@ -117,16 +117,24 @@ pub async fn check_app_update() -> Result<AppUpdateInfo, String> {
 }
 
 /// Opens an external `https://` link safely using the OS default browser.
+fn is_safe_https_url(url: &str) -> bool {
+    url.starts_with("https://")
+        && !url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"')
+}
+
 pub fn open_external_url(raw_url: &str) -> Result<(), String> {
     let url = raw_url.trim();
-    if !url.starts_with("https://") {
-        return Err("only https:// links are allowed".to_string());
+    if !is_safe_https_url(url) {
+        return Err("only valid https:// links are allowed".to_string());
     }
+    // Avoid `cmd /C start` so shell metacharacters inside URLs are never interpreted.
     #[cfg(target_os = "windows")]
     let status = {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .spawn()
     };
@@ -195,10 +203,17 @@ pub async fn download_app_update(
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path_str])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .spawn();
+        let lower = safe_name.to_ascii_lowercase();
+        let _ = if lower.ends_with(".exe") {
+            std::process::Command::new(&dest_path)
+                .creation_flags(0x0800_0000)
+                .spawn()
+        } else {
+            std::process::Command::new("explorer")
+                .arg(format!("/select,{path_str}"))
+                .creation_flags(0x0800_0000)
+                .spawn()
+        };
     }
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(&dest_path).spawn();
@@ -244,5 +259,14 @@ mod tests {
             chosen.map(|a| a.name.as_str()),
             Some("ProbeForge_1.1.0_x64-setup.exe")
         );
+    }
+    #[test]
+    fn rejects_unsafe_external_urls() {
+        assert!(is_safe_https_url(
+            "https://github.com/NetForgeDev/ProbeForge"
+        ));
+        assert!(!is_safe_https_url("http://example.com"));
+        assert!(!is_safe_https_url("https://example.com/\"bad"));
+        assert!(!is_safe_https_url("https://example.com/\nbad"));
     }
 }

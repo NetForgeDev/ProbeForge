@@ -102,7 +102,14 @@ export function SettingsPanel({
   const v4Count = settings.custom_cidrs.filter((c) => !c.includes(":")).length;
   const v6Count = settings.custom_cidrs.length - v4Count;
 
-  const resetDefaultCidrs = () => { resetCdnToCloudflare();
+  const resetCdnToCloudflare = () => {
+    setActiveCdn("cloudflare");
+    saveActiveCdn("cloudflare");
+    setCdnHint(null);
+  };
+
+  const resetDefaultCidrs = () => {
+    resetCdnToCloudflare();
     const next = [...CLOUDFLARE_DEFAULT_CIDRS];
     setCidrText(next.join("\n"));
     update({ custom_cidrs: next });
@@ -111,12 +118,8 @@ export function SettingsPanel({
   const handleResetAll = () => {
     onReset();
     setCidrText(CLOUDFLARE_DEFAULT_CIDRS.join("\n"));
-    setSniPoolText(DEFAULT_SNI_CANDIDATES.join("\n")); resetCdnToCloudflare();
-  };
-  const resetCdnToCloudflare = () => {
-    setActiveCdn("cloudflare");
-    saveActiveCdn("cloudflare");
-    setCdnHint(null);
+    setSniPoolText(DEFAULT_SNI_CANDIDATES.join("\n"));
+    resetCdnToCloudflare();
   };
 
   const handleApplyCdnProfile = async (provider: CdnProvider) => {

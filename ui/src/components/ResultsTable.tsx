@@ -1,6 +1,7 @@
 import { Check, Copy, Radio, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { t } from "../i18n";
+import { useCopy } from "../hooks/useCopy";
 import type { Lang, ScanPhase, ScanResult } from "../types";
 
 interface ResultsTableProps {
@@ -40,8 +41,8 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
   const [sortKey, setSortKey] = useState<SortKey>("score");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [popFilter, setPopFilter] = useState<string>("");
-  const [copiedIp, setCopiedIp] = useState<string | null>(null);
-  const [copiedBulk, setCopiedBulk] = useState(false);
+  const { copiedKey, copy } = useCopy(1400);
+  const copiedBulk = copiedKey === "__bulk__";
 
   const availablePops = useMemo(() => {
     const set = new Set<string>();
@@ -75,12 +76,6 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
     });
   }, [popFilter, query, results, sortKey, statusFilter]);
 
-  const handleCopy = async (ip: string) => {
-    await navigator.clipboard.writeText(ip);
-    setCopiedIp(ip);
-    setTimeout(() => setCopiedIp((cur) => (cur === ip ? null : cur)), 1400);
-  };
-
   const coreOkCount = useMemo(
     () => results.filter((r) => r.verified_by_core).length,
     [results],
@@ -92,10 +87,7 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
         ? filtered.filter((r) => r.verified_by_core)
         : filtered;
     const text = targetRows.map((r) => r.candidate.ip).join("\n");
-    if (!text) return;
-    await navigator.clipboard.writeText(text);
-    setCopiedBulk(true);
-    setTimeout(() => setCopiedBulk(false), 1500);
+    await copy(text, "__bulk__");
   };
 
   if (results.length === 0) {
@@ -333,11 +325,11 @@ export function ResultsTable({ lang, phase, results }: ResultsTableProps) {
                     <button
                       type="button"
                       title={t(lang, "copyIp")}
-                      onClick={() => handleCopy(res.candidate.ip)}
+                      onClick={() => void copy(res.candidate.ip)}
                       className="rounded-md p-1.5 transition cursor-pointer hover:opacity-100"
-                      style={{ color: copiedIp === res.candidate.ip ? "var(--success)" : "var(--text-muted)" }}
+                      style={{ color: copiedKey === res.candidate.ip ? "var(--success)" : "var(--text-muted)" }}
                     >
-                      {copiedIp === res.candidate.ip ? (
+                      {copiedKey === res.candidate.ip ? (
                         <Check className="h-3.5 w-3.5" />
                       ) : (
                         <Copy className="h-3.5 w-3.5" />

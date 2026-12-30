@@ -4,6 +4,7 @@ pub mod cidr;
 pub mod pruner;
 
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::net::IpAddr;
 
 use async_trait::async_trait;
@@ -108,57 +109,141 @@ impl IpSource for CidrIpSource {
             None => rand::rngs::StdRng::from_entropy(),
         };
 
-        let mut seen: HashSet<(IpAddr, u16)> = HashSet::new();
-        let mut results: Vec<TargetCandidate> = Vec::with_capacity(self.config.max_candidates);
-        let per_net_budget = self.config.max_candidates.div_ceil(filtered.len()).max(1);
+        let mut v4_nets = Vec::new();
+        let mut v6_nets = Vec::new();
+        for net in filtered {
+            match net {
+                IpNet::V4(v4) => v4_nets.push(v4),
+                IpNet::V6(v6) => v6_nets.push(v6),
+            }
+        }
+        v4_nets.shuffle(&mut rng);
+        v6_nets.shuffle(&mut rng);
 
-        for net in &filtered {
+        let port_count = self.config.ports.len().max(1);
+        let max_ips = self.config.max_candidates.div_ceil(port_count);
+        let (v4_ip_budget, v6_ip_budget) = match (!v4_nets.is_empty(), !v6_nets.is_empty()) {
+            (true, true) => {
+                let v6_target = (max_ips / 4).max(v6_nets.len()).min(max_ips / 2);
+                (max_ips.saturating_sub(v6_target), v6_target)
+            }
+            (true, false) => (max_ips, 0),
+            (false, true) => (0, max_ips),
+            (false, false) => (0, 0),
+        };
+
+        let mut v4_pools: Vec<VecDeque<IpAddr>> = Vec::with_capacity(v4_nets.len());
+        let v4_per_net = if v4_nets.is_empty() {
+            0
+        } else {
+            v4_ip_budget.div_ceil(v4_nets.len()).max(1)
+        };
+        for net in v4_nets {
             if cancel.is_cancelled() {
                 return Err(CoreError::Cancelled);
             }
-            if results.len() >= self.config.max_candidates {
-                break;
-            }
-            let remaining = self.config.max_candidates - results.len();
-            let ips: Vec<IpAddr> = match *net {
-                IpNet::V4(v4) => {
-                    if self.config.one_per_slash24_first {
-                        sample_ipv4_all_slash24s(v4, remaining, &mut rng)
-                    } else {
-                        sample_ipv4_stratified(
-                            v4,
-                            self.config.ipv4_per_slash24.max(1),
-                            per_net_budget.min(remaining),
-                            &mut rng,
-                        )
-                    }
-                }
-                .into_iter()
-                .map(IpAddr::V4)
-                .collect(),
-                IpNet::V6(v6) => {
-                    let count = self.config.ipv6_per_prefix.max(1).min(remaining);
-                    (0..count)
-                        .map(|_| IpAddr::V6(sample_ipv6(v6, &mut rng)))
-                        .collect()
-                }
+            let cap = if self.config.one_per_slash24_first {
+                // Sample across every CIDR first via round-robin instead of starving later nets.
+                v4_ip_budget.max(1)
+            } else {
+                v4_per_net
             };
-
-            for ip in ips {
-                let bucket = subnet_bucket_key(ip);
-                for &port in &self.config.ports {
-                    if results.len() >= self.config.max_candidates {
-                        break;
-                    }
-                    if seen.insert((ip, port)) {
-                        results.push(TargetCandidate::new(ip, port, bucket.clone()));
-                    }
-                }
-            }
+            let ips = if self.config.one_per_slash24_first {
+                sample_ipv4_all_slash24s(net, cap, &mut rng)
+            } else {
+                sample_ipv4_stratified(net, self.config.ipv4_per_slash24.max(1), cap, &mut rng)
+            };
+            v4_pools.push(ips.into_iter().map(IpAddr::V4).collect());
         }
+
+        let mut v6_pools: Vec<VecDeque<IpAddr>> = Vec::with_capacity(v6_nets.len());
+        let v6_per_net = if v6_nets.is_empty() {
+            0
+        } else {
+            v6_ip_budget
+                .div_ceil(v6_nets.len())
+                .max(self.config.ipv6_per_prefix.max(1))
+        };
+        for net in v6_nets {
+            if cancel.is_cancelled() {
+                return Err(CoreError::Cancelled);
+            }
+            let ips: VecDeque<IpAddr> = (0..v6_per_net)
+                .map(|_| IpAddr::V6(sample_ipv6(net, &mut rng)))
+                .collect();
+            v6_pools.push(ips);
+        }
+
+        let mut seen: HashSet<(IpAddr, u16)> = HashSet::new();
+        let mut results: Vec<TargetCandidate> = Vec::with_capacity(self.config.max_candidates);
+        drain_round_robin(
+            &mut v4_pools,
+            &self.config.ports,
+            v4_ip_budget.saturating_mul(port_count),
+            &mut seen,
+            &mut results,
+        );
+        drain_round_robin(
+            &mut v6_pools,
+            &self.config.ports,
+            self.config.max_candidates,
+            &mut seen,
+            &mut results,
+        );
+        // Spill any unused IPv6 budget back into remaining IPv4 pools (and vice versa).
+        drain_round_robin(
+            &mut v4_pools,
+            &self.config.ports,
+            self.config.max_candidates,
+            &mut seen,
+            &mut results,
+        );
+        drain_round_robin(
+            &mut v6_pools,
+            &self.config.ports,
+            self.config.max_candidates,
+            &mut seen,
+            &mut results,
+        );
 
         results.shuffle(&mut rng);
         Ok(results)
+    }
+}
+
+fn drain_round_robin(
+    pools: &mut [VecDeque<IpAddr>],
+    ports: &[u16],
+    limit: usize,
+    seen: &mut HashSet<(IpAddr, u16)>,
+    out: &mut Vec<TargetCandidate>,
+) {
+    if pools.is_empty() || out.len() >= limit {
+        return;
+    }
+    loop {
+        let mut progressed = false;
+        for pool in pools.iter_mut() {
+            if out.len() >= limit {
+                return;
+            }
+            let Some(ip) = pool.pop_front() else {
+                continue;
+            };
+            progressed = true;
+            let bucket = subnet_bucket_key(ip);
+            for &port in ports {
+                if out.len() >= limit {
+                    return;
+                }
+                if seen.insert((ip, port)) {
+                    out.push(TargetCandidate::new(ip, port, bucket.clone()));
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
     }
 }
 
@@ -203,6 +288,26 @@ mod tests {
         assert!(!targets.is_empty());
         assert!(targets.len() <= 30);
         assert!(targets.iter().all(|t| t.ip.is_ipv4()));
+        Ok(())
+    }
+    #[tokio::test]
+    async fn whitelist_hunt_dual_stack_balances_v4_and_v6_without_starvation() -> CoreResult<()> {
+        let mut cfg = SamplerConfig::cloudflare_default(vec![443], 120);
+        cfg.one_per_slash24_first = true;
+        cfg.seed = Some(99);
+        let src = CidrIpSource::new(cfg);
+        let targets = src.generate(CancellationToken::new()).await?;
+        let v4_count = targets.iter().filter(|t| t.ip.is_ipv4()).count();
+        let v6_count = targets.iter().filter(|t| t.ip.is_ipv6()).count();
+        let unique_v4_first_octets: HashSet<u8> = targets
+            .iter()
+            .filter_map(|t| match t.ip {
+                IpAddr::V4(v4) => Some(v4.octets()[0]),
+                IpAddr::V6(_) => None,
+            })
+            .collect();
+        assert!(v4_count > 0 && v6_count > 0);
+        assert!(unique_v4_first_octets.len() > 2);
         Ok(())
     }
 }

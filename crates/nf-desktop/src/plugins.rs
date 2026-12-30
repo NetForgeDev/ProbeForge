@@ -33,8 +33,6 @@ impl PluginRegistry {
         }
     }
 
-    // Ready for external plugin crates registered inside `build_default_registry`.
-    #[allow(dead_code)]
     pub fn register(&mut self, plugin: Arc<dyn ScannerPlugin>) {
         self.plugins.push(plugin);
     }
@@ -57,22 +55,27 @@ impl PluginRegistry {
 
 /// Host [`CoreProvider`] resolving verified external binaries from `<app_data_dir>/cores/`.
 pub struct HostCoreProvider {
-    xray_dir: PathBuf,
+    cores_root: PathBuf,
 }
 
 impl HostCoreProvider {
-    pub fn new(xray_dir: PathBuf) -> Self {
-        Self { xray_dir }
+    pub fn new(cores_root: PathBuf) -> Self {
+        Self { cores_root }
     }
 }
 
 #[async_trait]
 impl CoreProvider for HostCoreProvider {
     async fn get_core(&self, engine_id: &str) -> CoreResult<Option<CoreBinaryInfo>> {
-        if engine_id != "xray-patterniha" {
+        let slug = engine_id.trim().to_ascii_lowercase();
+        if slug.is_empty()
+            || !slug
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
             return Ok(None);
         }
-        let meta_path = self.xray_dir.join("metadata.json");
+        let meta_path = self.cores_root.join(&slug).join("metadata.json");
         if !meta_path.is_file() {
             return Ok(None);
         }
@@ -107,9 +110,10 @@ impl CoreProvider for HostCoreProvider {
 /// Register every built-in and third-party [`ScannerPlugin`] here (one line per plugin).
 pub fn build_default_registry() -> PluginRegistry {
     let mut registry = PluginRegistry::new();
-    // Example when adding a new plugin crate:
+    registry.register(Arc::new(plugin_edge::EdgePlugin::new()));
+    registry.register(Arc::new(plugin_warp::WarpPlugin::new()));
+    // Add new scanner plugin crates here (one line per plugin):
     // registry.register(Arc::new(plugin_warp::WarpPlugin::new()));
-    let _ = &mut registry;
     registry
 }
 

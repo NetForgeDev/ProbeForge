@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-const STREAM_CHANNEL_CAPACITY: usize = 64;
+const STREAM_CHANNEL_CAPACITY: usize = 256;
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(1500);
 
 /// Thread-safe live counters shared between Stages 1–3 and the background Xray worker.
@@ -77,38 +77,44 @@ pub fn spawn_core_verifier(
         let mut tick = tokio::time::interval(STREAM_FLUSH_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut closed = false;
+        let mut consecutive_batch_errors: usize = 0;
 
         loop {
             if ctx.cancel.is_cancelled() {
                 break;
             }
 
+            let mut tick_fired = false;
             if !closed {
+                let was_empty = pending.is_empty();
                 tokio::select! {
                     _ = ctx.cancel.cancelled() => break,
                     maybe_item = rx.recv() => {
                         match maybe_item {
-                            Some(item) => pending.push(item),
+                            Some(item) => {
+                                pending.push(item);
+                                if was_empty {
+                                    // Reset timer so partial batches wait the full window to coalesce.
+                                    tick.reset();
+                                }
+                            }
                             None => closed = true,
                         }
                     }
-                    _ = tick.tick(), if !pending.is_empty() => {}
+                    _ = tick.tick(), if !pending.is_empty() => {
+                        tick_fired = true;
+                    }
                 }
             }
 
-            let should_flush = pending.len() >= effective_batch || (closed && !pending.is_empty());
-            let timed_flush = !pending.is_empty() && !closed;
+            let should_flush = pending.len() >= effective_batch
+                || (closed && !pending.is_empty())
+                || (tick_fired && !pending.is_empty());
 
-            if !(should_flush || timed_flush) {
+            if !should_flush {
                 if closed {
                     break;
                 }
-                continue;
-            }
-
-            if timed_flush && !should_flush && rx.is_empty() {
-                // Flush partial batch immediately on timer tick.
-            } else if !should_flush {
                 continue;
             }
 
@@ -121,6 +127,7 @@ pub fn spawn_core_verifier(
 
             match engine.verify_batch(&mut batch, &ctx).await {
                 Ok(()) => {
+                    consecutive_batch_errors = 0;
                     worker_counters.in_flight.store(0, Ordering::Relaxed);
                     for item in &mut batch {
                         stats.total_checked = stats.total_checked.saturating_add(1);
@@ -167,25 +174,46 @@ pub fn spawn_core_verifier(
                         break;
                     }
                 }
-                Err(err) => {
+                Err(nf_core::CoreError::Cancelled) => {
                     worker_counters.in_flight.store(0, Ordering::Relaxed);
-                    worker_counters
-                        .checked
-                        .fetch_add(batch.len(), Ordering::Relaxed);
-                    worker_counters
-                        .failed
-                        .fetch_add(batch.len(), Ordering::Relaxed);
+                    break;
+                }
+                Err(err) => {
+                    consecutive_batch_errors = consecutive_batch_errors.saturating_add(1);
+                    let err_msg = err.to_string();
+                    worker_counters.in_flight.store(0, Ordering::Relaxed);
+                    for item in &mut batch {
+                        stats.total_checked = stats.total_checked.saturating_add(1);
+                        worker_counters.checked.fetch_add(1, Ordering::Relaxed);
+                        worker_counters.failed.fetch_add(1, Ordering::Relaxed);
+                        item.verified_by_core = false;
+                        item.failure_reason = Some(format!("core batch error: {err_msg}"));
+                        item.score = scorer.score(item);
+                    }
                     if stats.first_error.is_none() {
-                        stats.first_error = Some(err.to_string());
+                        stats.first_error = Some(err_msg.clone());
                     }
                     if let Some(ref etx) = event_tx {
                         let _ = etx
-                            .send(ScanEvent::Warning {
-                                message: format!("Real-core batch error: {err}"),
+                            .send(ScanEvent::ResultBatch {
+                                results: batch.clone(),
                             })
                             .await;
+                        if consecutive_batch_errors <= 3 {
+                            let _ = etx
+                                .send(ScanEvent::Warning {
+                                    message: format!("Real-core batch error: {err_msg}"),
+                                })
+                                .await;
+                        }
                     }
                     emit_core_progress(&event_tx, &worker_counters, started, closed).await;
+                    if consecutive_batch_errors >= 3 {
+                        tokio::select! {
+                            _ = ctx.cancel.cancelled() => break,
+                            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        }
+                    }
                 }
             }
 

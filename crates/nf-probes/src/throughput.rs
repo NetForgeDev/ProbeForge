@@ -1,18 +1,11 @@
-use std::time::{Duration, Instant};
-
 use async_trait::async_trait;
 use nf_core::{
     CoreError, CoreResult, Probe, ProbeContext, ProbeMetrics, ProbeStage, StageOutcome,
     TargetCandidate,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::edge_trace::format_host_header;
-use crate::tls_util::{connect_tls, read_http_response};
-
-const CHUNK_SIZE: usize = 8192;
-const ZERO_CHUNK: [u8; CHUNK_SIZE] = [0u8; CHUNK_SIZE];
-const MAX_UPLOAD_RESP_BYTES: usize = 8 * 1024;
+use crate::tls_util::{connect_tls, stream_http_download, stream_http_upload};
 
 /// Measures real bidirectional download and upload throughput directly against a candidate IP.
 ///
@@ -55,14 +48,6 @@ fn split_http_target(url: &str) -> CoreResult<(String, String)> {
     Ok((host, rest.to_string()))
 }
 
-fn bytes_to_mbps(bytes: usize, elapsed: Duration) -> f64 {
-    let secs = elapsed.as_secs_f64();
-    if secs <= 0.0 {
-        return 0.0;
-    }
-    (bytes as f64 * 8.0) / secs / 1_000_000.0
-}
-
 fn context_with_endpoint_host(base: &ProbeContext, url_host: &str) -> ProbeContext {
     let mut ctx = base.clone();
     // Respect user-supplied SNI/Host overrides; otherwise default to the throughput URL host.
@@ -92,55 +77,17 @@ async fn run_download(
     let host_header = format_host_header(candidate, &ctx);
 
     let (mut stream, _) = connect_tls(candidate, &ctx, &["http/1.1"]).await?;
-    let req = format!(
-        "GET {full_path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: ProbeForge/0.1\r\nConnection: close\r\n\r\n"
-    );
-    tokio::time::timeout(ctx.timeout, stream.write_all(req.as_bytes()))
-        .await
-        .map_err(|_| CoreError::Timeout(ctx.timeout.as_millis() as u64))?
-        .map_err(|e| CoreError::Network(format!("download write failed: {e}")))?;
-
-    let deadline = Instant::now() + ctx.timeout;
-    let started = Instant::now();
-    let mut buf = [0u8; CHUNK_SIZE];
-    let mut total_bytes: usize = 0;
-
-    loop {
-        if ctx.cancel.is_cancelled() {
-            return Err(CoreError::Cancelled);
-        }
-        let remain = deadline.saturating_duration_since(Instant::now());
-        if remain.is_zero() {
-            break;
-        }
-        match tokio::time::timeout(remain, stream.read(&mut buf)).await {
-            Ok(Ok(0)) => break,
-            Ok(Ok(n)) => {
-                total_bytes = total_bytes.saturating_add(n);
-                if total_bytes >= target_bytes.saturating_add(4096) {
-                    break;
-                }
-            }
-            Ok(Err(err)) => {
-                if total_bytes == 0 {
-                    return Err(CoreError::Network(format!("download read failed: {err}")));
-                }
-                break;
-            }
-            Err(_) => {
-                if total_bytes == 0 {
-                    return Err(CoreError::Timeout(ctx.timeout.as_millis() as u64));
-                }
-                break;
-            }
-        }
-    }
+    let mbps = stream_http_download(
+        &mut stream,
+        &host_header,
+        &full_path,
+        target_bytes,
+        ctx.timeout,
+        &ctx.cancel,
+    )
+    .await;
     drop(stream);
-
-    if total_bytes == 0 {
-        return Err(CoreError::Network("download returned 0 bytes".to_string()));
-    }
-    Ok(bytes_to_mbps(total_bytes, started.elapsed()))
+    mbps
 }
 
 async fn run_upload(
@@ -154,47 +101,17 @@ async fn run_upload(
     let host_header = format_host_header(candidate, &ctx);
 
     let (mut stream, _) = connect_tls(candidate, &ctx, &["http/1.1"]).await?;
-    let head = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: ProbeForge/0.1\r\nContent-Type: application/octet-stream\r\nContent-Length: {payload_bytes}\r\nConnection: close\r\n\r\n"
-    );
-
-    let deadline = Instant::now() + ctx.timeout;
-    let started = Instant::now();
-    tokio::time::timeout(ctx.timeout, stream.write_all(head.as_bytes()))
-        .await
-        .map_err(|_| CoreError::Timeout(ctx.timeout.as_millis() as u64))?
-        .map_err(|e| CoreError::Network(format!("upload header write failed: {e}")))?;
-
-    let mut remaining = payload_bytes;
-    while remaining > 0 {
-        if ctx.cancel.is_cancelled() {
-            return Err(CoreError::Cancelled);
-        }
-        let time_left = deadline.saturating_duration_since(Instant::now());
-        if time_left.is_zero() {
-            return Err(CoreError::Timeout(ctx.timeout.as_millis() as u64));
-        }
-        let send_len = remaining.min(CHUNK_SIZE);
-        tokio::time::timeout(time_left, stream.write_all(&ZERO_CHUNK[..send_len]))
-            .await
-            .map_err(|_| CoreError::Timeout(ctx.timeout.as_millis() as u64))?
-            .map_err(|e| CoreError::Network(format!("upload body write failed: {e}")))?;
-        remaining -= send_len;
-    }
-    let _ = stream.flush().await;
-
-    let time_left = deadline.saturating_duration_since(Instant::now());
-    let resp = read_http_response(&mut stream, MAX_UPLOAD_RESP_BYTES, time_left).await?;
-    let elapsed = started.elapsed();
+    let mbps = stream_http_upload(
+        &mut stream,
+        &host_header,
+        &path,
+        payload_bytes,
+        ctx.timeout,
+        &ctx.cancel,
+    )
+    .await;
     drop(stream);
-
-    if !(200..300).contains(&resp.status) {
-        return Err(CoreError::Network(format!(
-            "upload endpoint returned HTTP {}",
-            resp.status
-        )));
-    }
-    Ok(bytes_to_mbps(payload_bytes, elapsed))
+    mbps
 }
 
 #[async_trait]
@@ -282,8 +199,9 @@ mod tests {
 
     #[test]
     fn calculates_mbps_accurately() {
-        let mbps = bytes_to_mbps(125_000, Duration::from_secs(1));
+        use std::time::Duration;
+        let mbps = crate::tls_util::bytes_to_mbps(125_000, Duration::from_secs(1));
         assert!((mbps - 1.0).abs() < 1e-6);
-        assert_eq!(bytes_to_mbps(100, Duration::ZERO), 0.0);
+        assert_eq!(crate::tls_util::bytes_to_mbps(100, Duration::ZERO), 0.0);
     }
 }

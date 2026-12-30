@@ -9,7 +9,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
     ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, SignatureScheme,
 };
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
@@ -220,7 +220,9 @@ pub async fn read_http_response<S: AsyncRead + Unpin>(
         .get("transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
     {
-        while !body.ends_with(b"0\r\n\r\n") && body.len() < max_body_bytes {
+        while !(body.ends_with(b"\r\n0\r\n\r\n") || body == b"0\r\n\r\n")
+            && body.len() < max_body_bytes
+        {
             let remain = deadline.saturating_duration_since(Instant::now());
             if remain.is_zero() {
                 return Err(CoreError::Timeout(timeout.as_millis() as u64));
@@ -236,6 +238,23 @@ pub async fn read_http_response<S: AsyncRead + Unpin>(
         }
         body = decode_chunked(&body);
         body.truncate(max_body_bytes);
+    } else {
+        // Fallback for `Connection: close` responses omitting Content-Length and chunked framing.
+        while body.len() < max_body_bytes {
+            let remain = deadline.saturating_duration_since(Instant::now());
+            if remain.is_zero() {
+                break;
+            }
+            let n = tokio::time::timeout(remain, stream.read(&mut chunk))
+                .await
+                .map_err(|_| CoreError::Timeout(timeout.as_millis() as u64))?
+                .map_err(|e| CoreError::Network(format!("HTTP body EOF read failed: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            let take = (max_body_bytes - body.len()).min(n);
+            body.extend_from_slice(&chunk[..take]);
+        }
     }
 
     Ok(HttpResponse {
@@ -265,7 +284,7 @@ fn parse_http_head(head: &str) -> CoreResult<(u16, BTreeMap<String, String>)> {
     Ok((status, headers))
 }
 
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
@@ -342,6 +361,150 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     }
     let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
     sorted[idx.min(sorted.len() - 1)]
+}
+
+const THROUGHPUT_CHUNK_SIZE: usize = 8192;
+const ZERO_CHUNK: [u8; THROUGHPUT_CHUNK_SIZE] = [0u8; THROUGHPUT_CHUNK_SIZE];
+const MAX_UPLOAD_RESP_BYTES: usize = 8 * 1024;
+const USER_AGENT: &str = concat!("ProbeForge/", env!("CARGO_PKG_VERSION"));
+
+/// Converts transferred byte count and elapsed duration into megabits per second.
+pub fn bytes_to_mbps(bytes: usize, elapsed: Duration) -> f64 {
+    let secs = elapsed.as_secs_f64();
+    if secs <= 0.0 {
+        return 0.0;
+    }
+    (bytes as f64 * 8.0) / secs / 1_000_000.0
+}
+
+/// Streams an HTTP/1.1 download over any established socket, stripping headers and TTFB.
+pub async fn stream_http_download<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    host_header: &str,
+    path_and_query: &str,
+    target_bytes: usize,
+    timeout: Duration,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> CoreResult<f64> {
+    let req = format!(
+        "GET {path_and_query} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: {USER_AGENT}\r\nConnection: close\r\n\r\n"
+    );
+    tokio::time::timeout(timeout, stream.write_all(req.as_bytes()))
+        .await
+        .map_err(|_| CoreError::Timeout(timeout.as_millis() as u64))?
+        .map_err(|e| CoreError::Network(format!("download write failed: {e}")))?;
+
+    let deadline = Instant::now() + timeout;
+    let req_started = Instant::now();
+    let mut transfer_started: Option<Instant> = None;
+    let mut head_buf: Vec<u8> = Vec::with_capacity(1024);
+    let mut headers_done = false;
+    let mut buf = [0u8; THROUGHPUT_CHUNK_SIZE];
+    let mut total_bytes: usize = 0;
+
+    loop {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let remain = deadline.saturating_duration_since(Instant::now());
+        if remain.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remain, stream.read(&mut buf)).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                if !headers_done {
+                    head_buf.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = find_subslice(&head_buf, b"\r\n\r\n") {
+                        headers_done = true;
+                        transfer_started = Some(Instant::now());
+                        total_bytes = total_bytes.saturating_add(head_buf.len() - (pos + 4));
+                        head_buf.clear();
+                    } else if head_buf.len() > 32 * 1024 {
+                        return Err(CoreError::Network(
+                            "download HTTP header exceeded 32 KiB".to_string(),
+                        ));
+                    }
+                } else {
+                    total_bytes = total_bytes.saturating_add(n);
+                }
+                if total_bytes >= target_bytes {
+                    break;
+                }
+            }
+            Ok(Err(err)) => {
+                if total_bytes == 0 {
+                    return Err(CoreError::Network(format!("download read failed: {err}")));
+                }
+                break;
+            }
+            Err(_) => {
+                if total_bytes == 0 {
+                    return Err(CoreError::Timeout(timeout.as_millis() as u64));
+                }
+                break;
+            }
+        }
+    }
+
+    if total_bytes == 0 {
+        return Err(CoreError::Network("download returned 0 bytes".to_string()));
+    }
+    // Avoid dividing single-packet responses by sub-millisecond timing while stripping TTFB on streams.
+    let elapsed = match transfer_started.map(|t| t.elapsed()) {
+        Some(t) if t >= Duration::from_millis(10) => t,
+        _ => req_started.elapsed(),
+    };
+    Ok(bytes_to_mbps(total_bytes, elapsed))
+}
+
+/// Streams an HTTP/1.1 POST upload of zero-filled payload bytes and verifies a 2xx response.
+pub async fn stream_http_upload<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    host_header: &str,
+    path: &str,
+    payload_bytes: usize,
+    timeout: Duration,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> CoreResult<f64> {
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: {USER_AGENT}\r\nContent-Type: application/octet-stream\r\nContent-Length: {payload_bytes}\r\nConnection: close\r\n\r\n"
+    );
+    let deadline = Instant::now() + timeout;
+    tokio::time::timeout(timeout, stream.write_all(head.as_bytes()))
+        .await
+        .map_err(|_| CoreError::Timeout(timeout.as_millis() as u64))?
+        .map_err(|e| CoreError::Network(format!("upload header write failed: {e}")))?;
+
+    let started = Instant::now();
+    let mut remaining = payload_bytes;
+    while remaining > 0 {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let time_left = deadline.saturating_duration_since(Instant::now());
+        if time_left.is_zero() {
+            return Err(CoreError::Timeout(timeout.as_millis() as u64));
+        }
+        let send_len = remaining.min(THROUGHPUT_CHUNK_SIZE);
+        tokio::time::timeout(time_left, stream.write_all(&ZERO_CHUNK[..send_len]))
+            .await
+            .map_err(|_| CoreError::Timeout(timeout.as_millis() as u64))?
+            .map_err(|e| CoreError::Network(format!("upload body write failed: {e}")))?;
+        remaining -= send_len;
+    }
+    let _ = stream.flush().await;
+
+    let time_left = deadline.saturating_duration_since(Instant::now());
+    let resp = read_http_response(stream, MAX_UPLOAD_RESP_BYTES, time_left).await?;
+    let elapsed = started.elapsed();
+    if !(200..300).contains(&resp.status) {
+        return Err(CoreError::Network(format!(
+            "upload endpoint returned HTTP {}",
+            resp.status
+        )));
+    }
+    Ok(bytes_to_mbps(payload_bytes, elapsed))
 }
 
 #[cfg(test)]

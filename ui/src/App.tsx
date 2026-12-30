@@ -13,15 +13,18 @@ import {
   Square,
   Sun,
   X,
-  Zap,
+
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   cancelScan,
   downloadXrayCore,
+  getDefaultSettings,
   getInstalledCore,
+  listPlugins,
   onScanEvent,
   startScan,
+  type PluginDescriptor,
 } from "./api";
 import {
   checkAppUpdate,
@@ -34,6 +37,9 @@ import { AppRail } from "./components/AppRail";
 import { CoreManagerView } from "./components/CoreManagerView";
 import { HistoryView } from "./components/HistoryView";
 import { RangesManagerView } from "./components/RangesManagerView";
+import { PluginView } from "./components/PluginView";
+import { WarpView } from "./components/WarpView";
+import { DEFAULT_WARP_SETTINGS, WARP_PLUGIN_ID } from "./warpApi";
 import { applyCdnProfile, CDN_PROFILES, saveActiveCdn } from "./cdnProfiles";
 import { ResultsTable } from "./components/ResultsTable";
 import { loadPluginSettings, resetPluginSettings, savePluginSettings } from "./pluginStorage";
@@ -43,7 +49,7 @@ import {
   DEFAULT_SETTINGS,
   type InstalledCoreInfo,
   APP_THEMES,
-  type AppSection,
+
   type Lang,
   type ScanEvent,
   type ScanPhase,
@@ -115,7 +121,7 @@ export function App() {
   const [lang, setLang] = useState<Lang>(() =>
     localStorage.getItem("pf_lang") === "fa" ? "fa" : "en",
   );
-  const [section, setSection] = useState<AppSection>("edge");
+  const [section, setSection] = useState<string>("edge");
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem("pf_theme") as Theme | null;
     return APP_THEMES.some((t) => t.id === saved) ? (saved as Theme) : "dark";
@@ -136,6 +142,9 @@ export function App() {
   const [downloadingCore, setDownloadingCore] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [showAllLogs, setShowAllLogs] = useState(false);
+  const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
+  const [warpReloadToken, setWarpReloadToken] = useState(0);
+  const activeScanIdRef = useRef<number | null>(null);
   const maxKeptRef = useRef(settings.max_kept_results);
   maxKeptRef.current = settings.max_kept_results;
 
@@ -165,7 +174,9 @@ export function App() {
 
   const handleResetSettings = () => {
     resetPluginSettings(CLOUDFLARE_PLUGIN_ID);
-    setSettings(DEFAULT_SETTINGS);
+    getDefaultSettings()
+      .then((defs) => setSettings(defs))
+      .catch(() => setSettings(DEFAULT_SETTINGS));
   };
 
   useEffect(() => {
@@ -183,6 +194,14 @@ export function App() {
     }, 1500);
     return () => window.clearTimeout(timer);
   }, [autoCheckUpdates]);
+
+  useEffect(() => {
+    listPlugins()
+      .then((items) => setPlugins(items))
+      .catch(() => {
+        // Ignore when previewed outside Tauri runtime.
+      });
+  }, []);
 
   useEffect(() => {
     getInstalledCore()
@@ -206,6 +225,14 @@ export function App() {
 
     onScanEvent((ev: ScanEvent) => {
       if (!active) return;
+      if (ev.plugin_id && ev.plugin_id !== CLOUDFLARE_PLUGIN_ID) return;
+      if (
+        activeScanIdRef.current !== null &&
+        ev.scan_id !== undefined &&
+        ev.scan_id !== activeScanIdRef.current
+      ) {
+        return;
+      }
       switch (ev.type) {
         case "phase_changed":
           setPhase(ev.phase);
@@ -263,7 +290,7 @@ export function App() {
     setProgress(INITIAL_PROGRESS);
     setPhase("generating_targets");
     try {
-      await startScan(settings);
+      activeScanIdRef.current = await startScan(settings);
     } catch (err: unknown) {
       setPhase("failed");
       setWarnings([String(err)]);
@@ -327,16 +354,18 @@ export function App() {
               {t(lang, "tagline")}
             </span>
           </div>
-          <span
-            className="ms-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-            style={{ background: "var(--bg-elevated)", color: phaseColor }}
-          >
+          {section === "edge" && (
             <span
-              className={`h-1.5 w-1.5 rounded-full ${running ? "animate-pulse" : ""}`}
-              style={{ background: phaseColor }}
-            />
-            {phaseLabel(lang, phase)}
-          </span>
+              className="ms-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+              style={{ background: "var(--bg-elevated)", color: phaseColor }}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${running ? "animate-pulse" : ""}`}
+                style={{ background: phaseColor }}
+              />
+              {phaseLabel(lang, phase)}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -371,42 +400,46 @@ export function App() {
           >
             {APP_THEMES.find((t) => t.id === theme)?.isLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
           </button>
-          <button
-            type="button"
-            disabled={results.length === 0}
-            onClick={() => setExportOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
-            style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>{t(lang, "exportResults")}</span>
-          </button>
-          {running ? (
-            <button
-              type="button"
-              onClick={handleStop}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
-              style={{ background: "var(--danger)" }}
-            >
-              <Square className="h-3.5 w-3.5" />
-              <span>{t(lang, "stopScan")}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleStart}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer transition hover:opacity-95"
-              style={{ background: "var(--accent)" }}
-            >
-              <Play className="h-3.5 w-3.5" />
-              <span>{t(lang, "startScan")}</span>
-            </button>
+          {section === "edge" && (
+            <>
+              <button
+                type="button"
+                disabled={results.length === 0}
+                onClick={() => setExportOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
+                style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{t(lang, "exportResults")}</span>
+              </button>
+              {running ? (
+                <button
+                  type="button"
+                  onClick={handleStop}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer"
+                  style={{ background: "var(--danger)" }}
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  <span>{t(lang, "stopScan")}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStart}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer transition hover:opacity-95"
+                  style={{ background: "var(--accent)" }}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>{t(lang, "startScan")}</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <AppRail lang={lang} active={section} onSelect={setSection} />
+        <AppRail lang={lang} active={section} plugins={plugins} onSelect={setSection} />
 
         {section === "edge" && (
           <>
@@ -631,11 +664,24 @@ export function App() {
         {section === "history" && (
           <HistoryView
             lang={lang}
-            pluginId="cloudflare-edge"
-            onLoadResults={(loaded) => {
-              setResults(loaded);
-              setPhase("completed");
-              setSection("edge");
+            pluginId={CLOUDFLARE_PLUGIN_ID}
+            pluginOptions={
+              plugins.length > 0
+                ? plugins.map((p) => ({
+                    id: p.manifest.id,
+                    label: p.manifest.name[lang] || p.manifest.name.en,
+                  }))
+                : [
+                    { id: CLOUDFLARE_PLUGIN_ID, label: "Edge / CDN" },
+                    { id: WARP_PLUGIN_ID, label: "WARP / MASQUE" },
+                  ]
+            }
+            onLoadResults={(loaded, pid) => {
+              if (pid === CLOUDFLARE_PLUGIN_ID) {
+                setResults(loaded);
+                setPhase("completed");
+                setSection("edge");
+              }
             }}
           />
         )}
@@ -643,7 +689,41 @@ export function App() {
         {section === "ranges" && (
           <RangesManagerView
             lang={lang}
-            onUseDataset={(ds) => {
+            extraTargets={plugins
+              .filter(
+                (p) =>
+                  p.manifest.id !== CLOUDFLARE_PLUGIN_ID &&
+                  p.manifest.id !== WARP_PLUGIN_ID,
+              )
+              .map((p) => ({
+                id: `plugin:${p.manifest.id}`,
+                label: p.manifest.name[lang] || p.manifest.name.en,
+              }))}
+            onUseDataset={(ds, target) => {
+              if (target === "warp") {
+                const current = loadPluginSettings(WARP_PLUGIN_ID, DEFAULT_WARP_SETTINGS);
+                const nextProto =
+                  ds.id === "masque"
+                    ? "masque_h3"
+                    : ds.id === "warp"
+                      ? "amnezia_wg"
+                      : current.protocol;
+                savePluginSettings(WARP_PLUGIN_ID, {
+                  ...current,
+                  protocol: nextProto,
+                  custom_cidrs: ds.cidrs,
+                });
+                setWarpReloadToken((n) => n + 1);
+                setSection("warp");
+                return;
+              }
+              if (target.startsWith("plugin:")) {
+                const pid = target.slice("plugin:".length);
+                const existing = loadPluginSettings<Record<string, unknown>>(pid, {});
+                savePluginSettings(pid, { ...existing, custom_cidrs: ds.cidrs });
+                setSection(target);
+                return;
+              }
               const matched = CDN_PROFILES.find((p) => p.id === ds.id);
               if (matched) {
                 saveActiveCdn(matched.id);
@@ -656,26 +736,13 @@ export function App() {
           />
         )}
 
-        {section === "warp" && (
-          <main className="flex flex-1 flex-col items-center justify-center gap-3 p-12 text-center">
-            <div
-              className="flex h-12 w-12 items-center justify-center rounded-2xl"
-              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-            >
-              <Zap className="h-6 w-6" />
-            </div>
-            <span
-              className="rounded-full px-2.5 py-0.5 text-[10px] font-medium"
-              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-            >
-              {t(lang, "comingSoonBadge")}
-            </span>
-            <h2 className="text-base font-semibold">{t(lang, "navWarp")}</h2>
-            <p className="max-w-md text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-              {t(lang, "warpSoonDesc")}
-            </p>
-          </main>
-        )}
+        {section === "warp" && <WarpView lang={lang} reloadToken={warpReloadToken} />}
+
+        {section.startsWith("plugin:") && (() => {
+          const id = section.slice("plugin:".length);
+          const plugin = plugins.find((p) => p.manifest.id === id);
+          return plugin ? <PluginView lang={lang} plugin={plugin} /> : null;
+        })()}
 
         {section === "settings" && (
           <main className="pf-scroll flex flex-1 flex-col gap-5 overflow-y-auto p-6">
@@ -874,7 +941,7 @@ export function App() {
                     className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    v1.4.0
+                    v1.5.0
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>

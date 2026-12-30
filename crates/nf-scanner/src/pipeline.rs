@@ -135,6 +135,7 @@ impl ScanOrchestrator {
             self.settings.core.top_candidates
         };
         let mut core_submitted: usize = 0;
+        let mut core_dropped: usize = 0;
 
         let mut seen_global: HashSet<(IpAddr, u16)> = HashSet::new();
         let mut passed: Vec<ScanResult> = Vec::new();
@@ -233,11 +234,13 @@ impl ScanOrchestrator {
                 .run_funnel_stage(
                     candidates,
                     &funnel_ctx,
+                    &cancel,
                     started,
                     &event_tx,
                     &core_tx,
                     &core_counters,
                     &mut core_submitted,
+                    &mut core_dropped,
                     core_submit_limit,
                     round,
                     &mut cumulative_scanned,
@@ -275,6 +278,17 @@ impl ScanOrchestrator {
         // Drop ALL senders (both clone and handle.tx) so the worker drains its final batch instead of deadlocking.
         drop(core_tx);
         if let Some(StreamingCoreHandle { tx, join, counters }) = core_handle {
+            if core_dropped > 0 {
+                emit_event(
+                &event_tx,
+                ScanEvent::Warning {
+                    message: format!(
+                        "Real-core queue full: dropped {core_dropped} candidate(s) during peak probing."
+                    ),
+                },
+            )
+            .await;
+            }
             drop(tx);
             let remaining = counters
                 .submitted
@@ -379,11 +393,13 @@ impl ScanOrchestrator {
         &self,
         candidates: Vec<TargetCandidate>,
         ctx: &ProbeContext,
+        user_cancel: &CancellationToken,
         started: Instant,
         event_tx: &Option<mpsc::Sender<ScanEvent>>,
         core_tx: &Option<mpsc::Sender<ScanResult>>,
         core_counters: &Option<Arc<CoreLiveCounters>>,
         core_submitted: &mut usize,
+        core_dropped: &mut usize,
         core_submit_limit: usize,
         round: usize,
         cumulative_scanned: &mut usize,
@@ -424,13 +440,15 @@ impl ScanOrchestrator {
         loop {
             if ctx.cancel.is_cancelled() {
                 join_set.abort_all();
-                emit_event(
-                    event_tx,
-                    ScanEvent::PhaseChanged {
-                        phase: ScanPhase::Cancelled,
-                    },
-                )
-                .await;
+                if user_cancel.is_cancelled() {
+                    emit_event(
+                        event_tx,
+                        ScanEvent::PhaseChanged {
+                            phase: ScanPhase::Cancelled,
+                        },
+                    )
+                    .await;
+                }
                 return Err(CoreError::Cancelled);
             }
 
@@ -457,13 +475,15 @@ impl ScanOrchestrator {
             let joined = tokio::select! {
                 _ = ctx.cancel.cancelled() => {
                     join_set.abort_all();
-                    emit_event(
-                        event_tx,
-                        ScanEvent::PhaseChanged {
-                            phase: ScanPhase::Cancelled,
-                        },
-                    )
-                    .await;
+                    if user_cancel.is_cancelled() {
+                        emit_event(
+                            event_tx,
+                            ScanEvent::PhaseChanged {
+                                phase: ScanPhase::Cancelled,
+                            },
+                        )
+                        .await;
+                    }
                     return Err(CoreError::Cancelled);
                 }
                 res = join_set.join_next() => res,
@@ -499,7 +519,9 @@ impl ScanOrchestrator {
             };
 
             processed = processed.saturating_add(1);
-            *cumulative_scanned = cumulative_scanned.saturating_add(1);
+            if res.candidate.ip.is_ipv4() || total_space == 0 {
+                *cumulative_scanned = cumulative_scanned.saturating_add(1);
+            }
             limiter.record(early_failure);
 
             if res.failure_reason.is_none() {
@@ -533,11 +555,21 @@ impl ScanOrchestrator {
                 }
                 res.score = self.scorer.score(&res);
                 if let Some(ref tx) = core_tx {
-                    if *core_submitted < core_submit_limit && tx.try_send(res.clone()).is_ok() {
-                        *core_submitted = core_submitted.saturating_add(1);
-                        if let Some(ref c) = core_counters {
-                            c.submitted
-                                .store(*core_submitted, std::sync::atomic::Ordering::Relaxed);
+                    if *core_submitted < core_submit_limit {
+                        match tx.try_send(res.clone()) {
+                            Ok(()) => {
+                                *core_submitted = core_submitted.saturating_add(1);
+                                if let Some(ref c) = core_counters {
+                                    c.submitted.store(
+                                        *core_submitted,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    );
+                                }
+                            }
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                *core_dropped = core_dropped.saturating_add(1);
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {}
                         }
                     }
                 }

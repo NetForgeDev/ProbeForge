@@ -4,9 +4,10 @@ members = [
     "crates/nf-core",
     "crates/nf-config",
     "crates/nf-targets",
+    "crates/plugin-edge",
+    "crates/plugin-warp",
     "crates/nf-probes",
     "crates/nf-scanner",
-    # Upcoming crates (uncommented as each module is added):
     "crates/nf-engines",
     "crates/nf-storage",
     "crates/nf-export",
@@ -15,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/NetForgeDev/ProbeForge"
@@ -23,6 +24,9 @@ repository = "https://github.com/NetForgeDev/ProbeForge"
 [workspace.dependencies]
 async-trait = "0.1"
 base64 = "0.22"
+blake2 = "0.10"
+chacha20poly1305 = "0.10"
+p256 = { version = "0.13", features = ["ecdsa"] }
 clap = { version = "4", features = ["derive"] }
 ipnet = "2"
 rand = "0.8"
@@ -48,6 +52,7 @@ tokio-util = "0.7"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
 url = "2"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]

@@ -18,6 +18,8 @@ const BUILTIN_PROVIDERS: &[(&str, &str)] = &[
     ("gcore", "Gcore"),
     ("cloudfront", "AWS CloudFront"),
     ("akamai", "Akamai"),
+    ("warp", "Cloudflare WARP"),
+    ("masque", "WARP MASQUE"),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -115,6 +117,16 @@ pub async fn list_datasets(storage: &SqliteStorage) -> Vec<RangeDataset> {
     out
 }
 
+/// Filters raw entries to syntactically valid IP literals or CIDRs using `nf_targets`.
+fn filter_valid_cidrs(entries: Vec<String>) -> Vec<String> {
+    entries
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        .filter(|s| nf_targets::parse_cidrs(std::slice::from_ref(s)).is_ok())
+        .collect()
+}
+
 /// Saves or updates a dataset in SQLite (works for both custom lists and edited built-ins).
 pub async fn save_dataset(
     storage: &SqliteStorage,
@@ -127,11 +139,10 @@ pub async fn save_dataset(
     if slug.is_empty() {
         return Err("dataset id cannot be empty".to_string());
     }
-    let cleaned: Vec<String> = cidrs
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && !s.starts_with('#'))
-        .collect();
+    let cleaned = filter_valid_cidrs(cidrs);
+    if cleaned.is_empty() {
+        return Err("no valid IP or CIDR entries found".to_string());
+    }
     let builtin = BUILTIN_PROVIDERS.iter().any(|&(b, _)| b == slug);
     let display_name = if name.trim().is_empty() {
         BUILTIN_PROVIDERS
@@ -193,9 +204,15 @@ pub async fn update_builtin_dataset(
     let Some(&(_, display_name)) = BUILTIN_PROVIDERS.iter().find(|&&(b, _)| b == slug) else {
         return Err(format!("'{provider}' is not a built-in CDN provider"));
     };
-    let cidrs = fetch_cdn_ranges(&slug).await?;
+    if matches!(slug.as_str(), "warp" | "masque") {
+        return Err(
+            "WARP/MASQUE ranges ship as bundled offline snapshots (edit locally or create a custom HTTPS list)."
+                .to_string(),
+        );
+    }
+    let cidrs = filter_valid_cidrs(fetch_cdn_ranges(&slug).await?);
     if cidrs.is_empty() {
-        return Err(format!("upstream returned an empty list for '{slug}'"));
+        return Err(format!("upstream returned no valid CIDRs for '{slug}'"));
     }
     save_dataset(storage, &slug, display_name, cidrs, None).await
 }
@@ -270,9 +287,9 @@ pub async fn update_any_dataset(storage: &SqliteStorage, id: &str) -> Result<Ran
         .as_deref()
         .filter(|u| !u.trim().is_empty())
         .ok_or_else(|| format!("dataset '{slug}' has no source URL configured"))?;
-    let cidrs = fetch_custom_url(url).await?;
+    let cidrs = filter_valid_cidrs(fetch_custom_url(url).await?);
     if cidrs.is_empty() {
-        return Err(format!("source URL returned an empty list for '{slug}'"));
+        return Err(format!("source URL returned no valid CIDRs for '{slug}'"));
     }
     save_dataset(
         storage,
@@ -319,5 +336,21 @@ mod tests {
         assert!(snap.providers.contains_key("fastly"));
         assert!(snap.providers.contains_key("akamai"));
         assert!(snap.providers.contains_key("cloudfront"));
+    }
+    #[test]
+    fn filter_valid_cidrs_rejects_html_and_garbage() {
+        let input = vec![
+            "# comment".to_string(),
+            "<html>error</html>".to_string(),
+            "104.16.0.0/13".to_string(),
+            "2606:4700:9c60::/48".to_string(),
+            "1.1.1.1".to_string(),
+            "not-an-ip".to_string(),
+        ];
+        let valid = filter_valid_cidrs(input);
+        assert_eq!(
+            valid,
+            vec!["104.16.0.0/13", "2606:4700:9c60::/48", "1.1.1.1"]
+        );
     }
 }

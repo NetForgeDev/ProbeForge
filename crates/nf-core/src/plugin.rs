@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -106,6 +107,23 @@ pub struct ExportFormatDef {
     pub file_extension: String,
 }
 
+/// Declares an external core binary that a plugin can download and manage via Core Manager.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalCoreDef {
+    /// Stable lowercase slug (e.g., `"sing-box"`, `"hysteria"`, `"dnstt"`).
+    pub engine_id: String,
+    pub name: LocalizedText,
+    pub description: LocalizedText,
+    /// GitHub `owner/repo` publishing releases (e.g., `"SagerNet/sing-box"`).
+    pub github_repo: String,
+    /// Map from `"<os>/<arch>"` (e.g., `"windows/x86_64"`, `"linux/x86_64"`, `"macos/aarch64"`)
+    /// to release asset filename; `{ver}` expands to the release tag without leading `v`.
+    #[serde(default)]
+    pub asset_names: BTreeMap<String, String>,
+    /// Executable name inside the archive or asset (`.exe` is appended automatically on Windows).
+    pub binary_name: String,
+}
+
 /// Static identity and UI metadata exposed by every [`ScannerPlugin`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -120,6 +138,8 @@ pub struct PluginManifest {
     pub columns: Vec<ColumnDef>,
     #[serde(default)]
     pub export_formats: Vec<ExportFormatDef>,
+    #[serde(default)]
+    pub external_cores: Vec<ExternalCoreDef>,
 }
 
 /// Verified handle to an external proxy core managed by the host application.
@@ -149,6 +169,12 @@ pub trait PluginStorage: Send + Sync {
     async fn save_kv(&self, plugin_id: &str, key: &str, value_json: &str) -> CoreResult<()>;
 
     async fn load_kv(&self, plugin_id: &str, key: &str) -> CoreResult<Option<String>>;
+
+    /// Reads a shared offline CIDR/IP dataset by slug (e.g., `"cloudflare"`, `"fastly"`).
+    /// Default implementation returns `Ok(None)` so older storage adapters remain compatible.
+    async fn load_ranges(&self, _dataset_id: &str) -> CoreResult<Option<Vec<String>>> {
+        Ok(None)
+    }
 }
 
 /// Host-provided lookup for managed external proxy cores (e.g., `patterniha/Xray-core`).
@@ -223,6 +249,7 @@ mod tests {
                 sortable: true,
             }],
             export_formats: Vec::new(),
+            external_cores: Vec::new(),
         };
         let encoded = serde_json::to_string(&manifest)
             .map_err(|e| crate::CoreError::Export(e.to_string()))?;

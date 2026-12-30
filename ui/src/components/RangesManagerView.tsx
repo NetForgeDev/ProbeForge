@@ -24,9 +24,19 @@ import {
 import type { Lang } from "../types";
 import { ConfirmModal } from "./ConfirmModal";
 
+export interface RangeTargetOption {
+  id: string;
+  label: string;
+}
+
 interface RangesManagerViewProps {
   lang: Lang;
-  onUseDataset: (dataset: RangeDataset) => void;
+  extraTargets?: RangeTargetOption[];
+  onUseDataset: (dataset: RangeDataset, targetId: string) => void;
+}
+
+function defaultTargetForDataset(id: string): string {
+  return id === "warp" || id === "masque" ? "warp" : "edge";
 }
 
 function slugify(raw: string): string {
@@ -49,7 +59,17 @@ function sourceBadgeStyle(source: string): { bg: string; fg: string } {
   return { bg: "var(--bg-elevated)", fg: "var(--text-muted)" };
 }
 
-export function RangesManagerView({ lang, onUseDataset }: RangesManagerViewProps) {
+export function RangesManagerView({
+  lang,
+  extraTargets = [],
+  onUseDataset,
+}: RangesManagerViewProps) {
+  const [selectedTargets, setSelectedTargets] = useState<Record<string, string>>({});
+  const targetOptions: RangeTargetOption[] = [
+    { id: "edge", label: "Edge / CDN" },
+    { id: "warp", label: "WARP / MASQUE" },
+    ...extraTargets,
+  ];
   const isFa = lang === "fa";
   const [datasets, setDatasets] = useState<RangeDataset[]>([]);
   const [loading, setLoading] = useState(false);
@@ -407,16 +427,37 @@ export function RangesManagerView({ lang, onUseDataset }: RangesManagerViewProps
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={ds.cidrs.length === 0}
-                  onClick={() => onUseDataset(ds)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40"
-                  style={{ background: "var(--accent)" }}
-                >
-                  <Play className="h-3 w-3" />
-                  <span>{isFa ? "استفاده در اسکنر" : "Use"}</span>
-                </button>
+                {(() => {
+                  const chosen = selectedTargets[ds.id] ?? defaultTargetForDataset(ds.id);
+                  return (
+                    <div className="inline-flex items-center gap-1">
+                      <select
+                        className="pf-input w-auto py-1 text-[11px]"
+                        value={chosen}
+                        onChange={(e) =>
+                          setSelectedTargets((prev) => ({ ...prev, [ds.id]: e.target.value }))
+                        }
+                        title={isFa ? "انتخاب پلاگین مقصد" : "Target scanner plugin"}
+                      >
+                        {targetOptions.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={ds.cidrs.length === 0}
+                        onClick={() => onUseDataset(ds, chosen)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40"
+                        style={{ background: "var(--accent)" }}
+                      >
+                        <Play className="h-3 w-3" />
+                        <span>{isFa ? "استفاده" : "Use"}</span>
+                      </button>
+                    </div>
+                  );
+                })()}
                 {canUpdate && (
                   <button
                     type="button"

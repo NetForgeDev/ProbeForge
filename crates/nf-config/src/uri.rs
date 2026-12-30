@@ -97,7 +97,8 @@ impl ProxyEndpoint {
         } else {
             self.address.clone()
         };
-        let base = format!("{scheme}://{}@{host}:{}", self.id, self.port);
+        let encoded_id = percent_encode_userinfo(&self.id);
+        let base = format!("{scheme}://{encoded_id}@{host}:{}", self.port);
         let mut url = Url::parse(&base)
             .map_err(|e| CoreError::InvalidUri(format!("failed to build {scheme} URI: {e}")))?;
 
@@ -270,6 +271,24 @@ fn parse_vmess(encoded: &str) -> CoreResult<ProxyEndpoint> {
     Ok(endpoint)
 }
 
+/// Percent-encodes RFC 3986 userinfo characters so special passwords round-trip safely.
+fn percent_encode_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+        let sub_delim = matches!(
+            b,
+            b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'='
+        );
+        if unreserved || sub_delim {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Decodes RFC 3986 `%XX` sequences while leaving literal `+` characters intact.
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -405,6 +424,17 @@ mod tests {
         assert_eq!(ep.port, 8443);
         let rebuilt = ep.to_share_uri()?;
         assert!(rebuilt.contains("[2606:4700::1]:8443"));
+        Ok(())
+    }
+
+    #[test]
+    fn trojan_special_chars_password_roundtrips() -> Result<(), Box<dyn std::error::Error>> {
+        let raw = "trojan://p%40ss%2Fword%3F1%23x@edge.example.com:443?security=tls&sni=edge.example.com#Special";
+        let ep = ProxyEndpoint::parse(raw)?;
+        assert_eq!(ep.id, "p@ss/word?1#x");
+        let rebuilt = ep.to_share_uri()?;
+        let reparsed = ProxyEndpoint::parse(&rebuilt)?;
+        assert_eq!(ep, reparsed);
         Ok(())
     }
 

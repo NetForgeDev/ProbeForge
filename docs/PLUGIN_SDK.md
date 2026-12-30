@@ -10,13 +10,16 @@ Give an AI session only two files:
 Every scanner plugin is a standalone Rust crate under `crates/plugin-<name>/` that implements `nf_core::ScannerPlugin`.
 
 The host application automatically handles:
-- Sidebar navigation icon (`PluginManifest::icon` + `name`)
-- Dynamic bilingual settings form (`settings_schema()`)
+- Sidebar navigation icon (`PluginManifest::icon` + `name`) in the top plugin section of `AppRail`
+- Dynamic bilingual settings form (`settings_schema()` via `DynamicSettingsForm` & `PluginView`)
 - Dynamic sortable results table (`PluginManifest::columns`)
-- Built-in `TXT`, `CSV`, and `JSON` exports
-- Namespaced SQLite storage (`HostServices::storage`)
-- Managed proxy core binaries & SHA-256 verification (`HostServices::cores`)
-- Cancellation (`HostServices::cancel`) and batched event streaming (`HostServices::event_tx`)
+- Built-in `TXT`, `CSV`, `JSON` exports **plus** custom plugin formats (`PluginManifest::export_formats` + `export_custom`)
+- Shared offline IP Range Manager target routing (`RangesManagerView` + `HostServices::storage.load_ranges(id)`)
+- Namespaced SQLite storage (`HostServices::storage`, automatic `HistoryView` plugin tab, and auto-redaction of `SettingFieldKind::Secret` fields)
+- Managed proxy core binaries & SHA-256 verification (`HostServices::cores.get_core("xray-patterniha" | "usque")`)
+- Cancellation (`HostServices::cancel`) and `scan_id`/`plugin_id`-isolated event streaming (`HostServices::event_tx`)
+
+> **Scope note:** Giving another AI session **only** `docs/PLUGIN_SDK.md` + `crates/nf-core/src/plugin.rs` is 100% sufficient to build and register any new scanner plugin (such as DNS/DoH, SOCKS/HTTP, or custom CDN scanners) without touching UI or Tauri code. Only plugins that require bespoke interactive wizards (e.g., key generation or multi-step account registration) need optional custom React views.
 
 Registering the finished plugin takes one line in the host registry:
 ```rust
@@ -27,12 +30,13 @@ registry.register(Arc::new(MyPlugin::new()));
 1. **Dependencies:** Depend only on `nf-core`, `async-trait`, `serde`, `serde_json`, `tokio`, `tokio-util` (plus crates needed for your specific protocol). Never depend on `nf-desktop` or `ui/`.
 2. **Error Handling:** Return `CoreResult<T>` (`CoreError`). No `.unwrap()`, `.expect()`, or `unsafe`.
 3. **Cancellation:** Check `host.cancel.is_cancelled()` in loops and wrap network awaits in `tokio::select!` with `host.cancel.cancelled()`.
-4. **Storage Isolation:** Always pass your own `manifest().id` as `plugin_id` when calling `host.storage`.
+4. **Storage & Ranges:** Always pass your own `manifest().id` as `plugin_id` when calling `host.storage`. Call `host.storage.load_ranges("<dataset_id>")` to read shared offline IP datasets from the IP Range Manager. Secrets marked with `SettingFieldKind::Secret` in `settings_schema()` are automatically redacted by the host before saving session settings to SQLite; if your plugin uses a nested custom struct instead, strip secrets yourself before returning.
 5. **Bilingual Labels:** Provide concise English (`en`, primary LTR) and Persian (`fa`, secondary RTL) strings in `LocalizedText`.
 6. **Batch Events:** Emit `ScanEvent::PhaseChanged`, throttled `ScanEvent::Progress`, batched `ScanEvent::ResultBatch`, `ScanEvent::Warning`, and `ScanEvent::Finished`.
 7. **Custom Metrics:** Built-in result column `field_path` keys are `ip`, `port`, `score`, `pop`, `rtt`, `jitter`, `dl`, `ul`, `core`. For protocol-specific columns (e.g., `mtu`, `loss_pct`, `resolver`), write values into `result.metrics.edge.extra[field_path]`.
 8. **Custom Exporters:** Declare extra formats in `PluginManifest::export_formats` (e.g., `wireguard_conf`) and implement `ScannerPlugin::export_custom`.
 9. **Tests:** Add unit tests covering `validate_settings`, `manifest`, and any protocol/parser logic without requiring live internet access.
+10. **External Cores:** Any plugin can declare its own external GitHub Release core binary inside `PluginManifest::external_cores` (`ExternalCoreDef { engine_id, name, description, github_repo, asset_names, binary_name }`). Core Manager automatically renders Download/Update + SHA-256 verification cards, and `host.cores.get_core(&engine_id)` resolves the installed binary without editing `nf-desktop` or `ui/`.
 
 ## Minimal Crate Skeleton
 
@@ -95,6 +99,7 @@ impl ScannerPlugin for ExamplePlugin {
                 },
             ],
             export_formats: Vec::new(),
+            external_cores: Vec::new(),
         }
     }
 

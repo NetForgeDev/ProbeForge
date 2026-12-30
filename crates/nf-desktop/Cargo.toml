@@ -19,9 +19,9 @@ nf-config = { path = "../nf-config" }
 nf-core = { path = "../nf-core" }
 nf-engines = { path = "../nf-engines" }
 nf-export = { path = "../nf-export" }
-nf-probes = { path = "../nf-probes" }
-nf-scanner = { path = "../nf-scanner" }
 nf-storage = { path = "../nf-storage" }
+plugin-edge = { path = "../plugin-edge" }
+plugin-warp = { path = "../plugin-warp" }
 reqwest.workspace = true
 nf-targets = { path = "../nf-targets" }
 serde.workspace = true

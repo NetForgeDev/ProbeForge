@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
@@ -156,6 +157,31 @@ pub fn sample_ipv6<R: Rng + ?Sized>(net: Ipv6Net, rng: &mut R) -> Ipv6Addr {
 }
 
 /// Picks up to `per_slash24` hosts per sampled `/24` bucket inside `net`.
+fn sample_distinct_ipv4<R: Rng + ?Sized>(net: Ipv4Net, count: usize, rng: &mut R) -> Vec<Ipv4Addr> {
+    let prefix = net.prefix_len();
+    let max_hosts = if prefix >= 32 {
+        1usize
+    } else if prefix == 31 {
+        2usize
+    } else {
+        (1usize << (32 - prefix)).saturating_sub(2)
+    };
+    let target = count.min(max_hosts);
+    let mut seen = HashSet::with_capacity(target);
+    let mut out = Vec::with_capacity(target);
+    let max_attempts = target.saturating_mul(4).max(8);
+    for _ in 0..max_attempts {
+        if out.len() >= target {
+            break;
+        }
+        let ip = sample_ipv4(net, rng);
+        if seen.insert(ip) {
+            out.push(ip);
+        }
+    }
+    out
+}
+
 pub fn sample_ipv4_stratified<R: Rng + ?Sized>(
     net: Ipv4Net,
     per_slash24: usize,
@@ -169,30 +195,42 @@ pub fn sample_ipv4_stratified<R: Rng + ?Sized>(
     let mut out = Vec::with_capacity(budget.min(64));
 
     if prefix >= 24 {
-        let count = per_slash24.min(budget);
-        for _ in 0..count {
-            out.push(sample_ipv4(net, rng));
-        }
-        return out;
+        return sample_distinct_ipv4(net, per_slash24.min(budget), rng);
     }
 
     let bucket_count = 1u32 << (24 - prefix);
     let base = u32::from(net.network());
     let buckets_needed = budget.div_ceil(per_slash24).min(bucket_count as usize);
 
-    for _ in 0..buckets_needed {
+    let bucket_indices: Vec<u32> = if bucket_count <= MAX_ENUMERATED_SLASH24S {
+        let mut all: Vec<u32> = (0..bucket_count).collect();
+        all.shuffle(rng);
+        all.truncate(buckets_needed);
+        all
+    } else {
+        let mut picked = HashSet::with_capacity(buckets_needed);
+        let mut list = Vec::with_capacity(buckets_needed);
+        let max_attempts = buckets_needed.saturating_mul(4).max(8);
+        for _ in 0..max_attempts {
+            if list.len() >= buckets_needed {
+                break;
+            }
+            let idx = rng.gen_range(0..bucket_count);
+            if picked.insert(idx) {
+                list.push(idx);
+            }
+        }
+        list
+    };
+
+    for idx in bucket_indices {
         if out.len() >= budget {
             break;
         }
-        let idx = rng.gen_range(0..bucket_count);
         let slash24_base = base | (idx << 8);
         if let Ok(bucket) = Ipv4Net::new(Ipv4Addr::from(slash24_base), 24) {
-            for _ in 0..per_slash24 {
-                if out.len() >= budget {
-                    break;
-                }
-                out.push(sample_ipv4(bucket, rng));
-            }
+            let take = per_slash24.min(budget - out.len());
+            out.extend(sample_distinct_ipv4(bucket, take, rng));
         }
     }
     out

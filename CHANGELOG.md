@@ -3,6 +3,28 @@
 All notable changes to **ProbeForge** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-30
+
+### Added
+- **WARP / AmneziaWG / MASQUE Plugin (`crates/plugin-warp`):**
+  - Pure-Rust **WireGuard `Noise_IKpsk2`** handshake verification (zero false positives) with full **AmneziaWG (`Jc/Jmin/Jmax`, `I1–I5`)** CPS packet injection, **12 categorized presets** (`Junk Light/Balanced/Heavy`, `QUIC + SNI`, `QUIC Multi-Cycle`, `DNS Query`, `STUN + RTP`, `SIP`, `DTLS / Discord`, `Gaming / Source`, `Full Mimic Chain`, `Plain WG`), and custom allowlisted **Cover Domain** (`RFC 1035` DNS & `TLS ClientHello SNI`) generation.
+  - Pure-Rust **MASQUE (`RFC 9484 CONNECT-IP`)** probing (`QUIC v1 Initial` H3 + `TLS/ALPN` H2) with concurrent SNI fallback auto-selection.
+  - **Auto-Tuner (`run_warp_autotune`):** Parallel benchmark matrix across `(Preset × Port)` ranked by handshake pass rate, `RTT`, `Jitter`, and decoy byte overhead with 1-click apply.
+  - **Live Single-Endpoint Diagnostics** (`Current`, `Zero-Reserved`, and `Plain-WG` side-by-side testing) and built-in **X25519** + **two-step `secp256r1` MASQUE** account registration.
+  - **Universal Config Importer (`importer.rs`):** Auto-detects `wg://`, `awg://` (preserving literal `+` in base64 keys), `.conf`, `usque config.json`, `Xray` JSON, `sing-box` JSON (`wireguard`/`masque`), `Mihomo / Clash.Meta` YAML, and plain `ip:port` endpoints.
+  - **Multi-Format Exporters:** Bulk and per-row export to `WG .conf`, `AWG .conf` (`S1=0, S2=0, H1=1..H4=4`, Go-safe without `<c>`), `Xray JSON` (with `WARP-in-WARP`), `sing-box JSON`, `usque JSON`, and shareable `Mihomo MASQUE YAML`.
+- **Multi-Core Manager & Extensible Core SDK:**
+  - Added one-click download & SHA-256 verification for **`Diniboy1123/usque`** alongside `patterniha/Xray-core` and real-tunnel `UsqueMasqueEngine` verification (`colo`/`loc`/TTFB/DL/UL).
+  - Added `ExternalCoreDef` to `PluginManifest` so any future plugin can declare and auto-manage its own GitHub Release binary core via `CoreManagerView` without editing host code.
+- **Full Plugin-First Modularization (`crates/plugin-edge`):**
+  - Migrated the Edge/CDN scanner into standalone `crates/plugin-edge` registered in one line, added `load_ranges` to `PluginStorage`, plugin-scoped `HistoryView`, modular target-plugin routing in `RangesManagerView`, and automatic `SettingFieldKind::Secret` redaction before SQLite persistence.
+
+### Fixed
+- **Streaming Xray Pool batching (`nf-scanner::streaming`):** Fixed timer tick logic so the first Stage-3 hit waits to coalesce into a pooled batch instead of spawning a single-IP `xray` process.
+- **Dual-Stack `Whitelist Hunt` sampling (`nf-targets`):** Replaced sequential greedy CIDR draining with round-robin sampling across IPv4/IPv6 ranges so `104.16.0.0/13` no longer starves other IPv4 CIDRs or IPv6 prefixes.
+- **Protocol & probe accuracy:** Percent-encoded `userinfo` in share URIs (`nf-config`), added EOF fallback for `Connection: close` HTTP responses (`nf-probes`), stripped TTFB/HTTP header bytes from throughput measurements, preserved custom domain-fronting `Host` headers during Auto-SNI, and added `scan_id`/`plugin_id` event isolation.
+- **Security & reliability:** Replaced `cmd /C start` shell invocation with direct/safe launching (`updater.rs`), enabled strict WebView CSP (`tauri.conf.json`), validated fetched CIDRs in `range_store.rs`, fixed `tauri.conf.json` `../../ui` build paths, and reordered `AppRail` so plugins appear above system sections.
+
 ## [1.4.0] - 2026-12-25
 
 ### Added

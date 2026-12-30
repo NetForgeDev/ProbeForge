@@ -7,7 +7,8 @@ use serde::Deserialize;
 use crate::checksum::{sha256_file, verify_sha256};
 
 const DEFAULT_REPO: &str = "patterniha/Xray-core";
-const USER_AGENT: &str = "ProbeForge/0.1";
+const DEFAULT_USQUE_REPO: &str = "Diniboy1123/usque";
+const USER_AGENT: &str = concat!("ProbeForge/", env!("CARGO_PKG_VERSION"));
 
 /// Result metadata returned after downloading and installing a proxy core binary.
 #[derive(Debug, Clone)]
@@ -57,15 +58,51 @@ pub fn xray_binary_name(os: &str) -> &'static str {
     }
 }
 
-/// Downloads the latest (or specified `tag`) `patterniha/Xray-core` release into `dest_dir`,
-/// verifies SHA-256 when published via GitHub asset digest or `.dgst` sidecar, and extracts
-/// only the `xray` executable safely.
-pub async fn download_xray_core(
+/// Maps `(tag, os, arch)` to the official `Diniboy1123/usque` release archive name.
+pub fn usque_asset_name(tag: &str, os: &str, arch: &str) -> CoreResult<String> {
+    let ver = tag.trim().trim_start_matches(['v', 'V']);
+    let os_slug = match os {
+        "windows" => "windows",
+        "linux" => "linux",
+        "macos" => "darwin",
+        _ => {
+            return Err(CoreError::Engine(format!(
+                "unsupported OS for automatic usque download: {os}/{arch}"
+            )));
+        }
+    };
+    let arch_slug = match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        _ => {
+            return Err(CoreError::Engine(format!(
+                "unsupported arch for automatic usque download: {os}/{arch}"
+            )));
+        }
+    };
+    Ok(format!("usque_{ver}_{os_slug}_{arch_slug}.zip"))
+}
+
+/// Returns the expected `usque` executable file name for `os`.
+pub fn usque_binary_name(os: &str) -> &'static str {
+    if matches!(os, "windows") {
+        "usque.exe"
+    } else {
+        "usque"
+    }
+}
+
+/// Shared GitHub Release downloader, SHA-256 verifier, and safe single-binary zip extractor.
+async fn download_github_zip_core<F>(
     dest_dir: &Path,
     tag: Option<&str>,
-    repo: Option<&str>,
-) -> CoreResult<InstalledCore> {
-    let repo_slug = repo.unwrap_or(DEFAULT_REPO).trim();
+    repo_slug: &str,
+    bin_name: &str,
+    pick_asset: F,
+) -> CoreResult<InstalledCore>
+where
+    F: Fn(&str) -> CoreResult<String>,
+{
     let api_url = match tag.map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => format!("https://api.github.com/repos/{repo_slug}/releases/tags/{t}"),
         None => format!("https://api.github.com/repos/{repo_slug}/releases/latest"),
@@ -87,11 +124,11 @@ pub async fn download_xray_core(
         .await
         .map_err(|e| CoreError::Engine(format!("invalid GitHub release JSON: {e}")))?;
 
-    let asset_name = xray_asset_name(std::env::consts::OS, std::env::consts::ARCH)?;
+    let asset_name = pick_asset(&release.tag_name)?;
     let asset = release
         .assets
         .iter()
-        .find(|a| a.name == asset_name)
+        .find(|a| a.name.eq_ignore_ascii_case(&asset_name))
         .ok_or_else(|| {
             CoreError::Engine(format!(
                 "asset '{asset_name}' not found in release {}",
@@ -111,13 +148,13 @@ pub async fn download_xray_core(
         .map_err(|e| CoreError::Network(format!("failed reading downloaded archive: {e}")))?;
 
     tokio::fs::create_dir_all(dest_dir).await?;
-    let tmp_zip = dest_dir.join(format!("{asset_name}.part"));
-    tokio::fs::write(&tmp_zip, &archive_bytes).await?;
+    let tmp_part = dest_dir.join(format!("{}.part", asset.name));
+    tokio::fs::write(&tmp_part, &archive_bytes).await?;
 
     let expected_sha256 = resolve_expected_sha256(&client, &release, asset).await;
     let checksum_verified = if let Some(ref expected) = expected_sha256 {
-        if let Err(err) = verify_sha256(&tmp_zip, expected).await {
-            let _ = tokio::fs::remove_file(&tmp_zip).await;
+        if let Err(err) = verify_sha256(&tmp_part, expected).await {
+            let _ = tokio::fs::remove_file(&tmp_part).await;
             return Err(err);
         }
         true
@@ -125,29 +162,96 @@ pub async fn download_xray_core(
         false
     };
 
-    let bin_name = xray_binary_name(std::env::consts::OS);
     let binary_path = dest_dir.join(bin_name);
-    let bytes_for_unzip = archive_bytes.to_vec();
-    let out_path = binary_path.clone();
-    let bin_name_owned = bin_name.to_string();
+    if asset.name.to_ascii_lowercase().ends_with(".zip") {
+        let bytes_for_unzip = archive_bytes.to_vec();
+        let out_path = binary_path.clone();
+        let bin_name_owned = bin_name.to_string();
 
-    let extract_res = tokio::task::spawn_blocking(move || {
-        extract_binary_from_zip(&bytes_for_unzip, &bin_name_owned, &out_path)
-    })
-    .await
-    .map_err(|e| CoreError::Engine(format!("unzip worker panicked: {e}")))?;
+        let extract_res = tokio::task::spawn_blocking(move || {
+            extract_binary_from_zip(&bytes_for_unzip, &bin_name_owned, &out_path)
+        })
+        .await
+        .map_err(|e| CoreError::Engine(format!("unzip worker panicked: {e}")))?;
 
-    let _ = tokio::fs::remove_file(&tmp_zip).await;
-    extract_res?;
+        let _ = tokio::fs::remove_file(&tmp_part).await;
+        extract_res?;
+    } else {
+        let _ = tokio::fs::remove_file(&binary_path).await;
+        tokio::fs::rename(&tmp_part, &binary_path).await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = tokio::fs::metadata(&binary_path).await?.permissions();
+            perms.set_mode(0o755);
+            tokio::fs::set_permissions(&binary_path, perms).await?;
+        }
+    }
 
     let final_sha256 = sha256_file(&binary_path).await?;
     Ok(InstalledCore {
         tag: release.tag_name,
-        asset_name: asset_name.to_string(),
+        asset_name: asset.name.clone(),
         binary_path,
         sha256: final_sha256,
         checksum_verified,
     })
+}
+
+/// Downloads and SHA-256 verifies any plugin-declared external GitHub Release core binary.
+///
+/// `asset_template` may use `{ver}` for the release tag stripped of any leading `v`.
+pub async fn download_generic_github_core(
+    dest_dir: &Path,
+    repo_slug: &str,
+    asset_template: &str,
+    base_binary_name: &str,
+    tag: Option<&str>,
+) -> CoreResult<InstalledCore> {
+    let bin_name = if cfg!(windows) && !base_binary_name.to_ascii_lowercase().ends_with(".exe") {
+        format!("{base_binary_name}.exe")
+    } else {
+        base_binary_name.to_string()
+    };
+    download_github_zip_core(dest_dir, tag, repo_slug.trim(), &bin_name, |rel_tag| {
+        let ver = rel_tag.trim().trim_start_matches(['v', 'V']);
+        Ok(asset_template.replace("{ver}", ver))
+    })
+    .await
+}
+
+/// Downloads and SHA-256 verifies `patterniha/Xray-core` into `dest_dir`.
+pub async fn download_xray_core(
+    dest_dir: &Path,
+    tag: Option<&str>,
+    repo: Option<&str>,
+) -> CoreResult<InstalledCore> {
+    let repo_slug = repo.unwrap_or(DEFAULT_REPO).trim();
+    download_github_zip_core(
+        dest_dir,
+        tag,
+        repo_slug,
+        xray_binary_name(std::env::consts::OS),
+        |_| xray_asset_name(std::env::consts::OS, std::env::consts::ARCH).map(ToOwned::to_owned),
+    )
+    .await
+}
+
+/// Downloads and SHA-256 verifies `Diniboy1123/usque` (MASQUE H3/H2 core) into `dest_dir`.
+pub async fn download_usque_core(
+    dest_dir: &Path,
+    tag: Option<&str>,
+    repo: Option<&str>,
+) -> CoreResult<InstalledCore> {
+    let repo_slug = repo.unwrap_or(DEFAULT_USQUE_REPO).trim();
+    download_github_zip_core(
+        dest_dir,
+        tag,
+        repo_slug,
+        usque_binary_name(std::env::consts::OS),
+        |rel_tag| usque_asset_name(rel_tag, std::env::consts::OS, std::env::consts::ARCH),
+    )
+    .await
 }
 
 async fn resolve_expected_sha256(
@@ -250,6 +354,19 @@ mod tests {
             "Xray-macos-arm64-v8a.zip"
         );
         assert!(xray_asset_name("freebsd", "x86_64").is_err());
+        Ok(())
+    }
+    #[test]
+    fn maps_supported_platforms_to_usque_assets() -> CoreResult<()> {
+        assert_eq!(
+            usque_asset_name("v2.0.1", "windows", "x86_64")?,
+            "usque_2.0.1_windows_amd64.zip"
+        );
+        assert_eq!(
+            usque_asset_name("2.0.1", "macos", "aarch64")?,
+            "usque_2.0.1_darwin_arm64.zip"
+        );
+        assert!(usque_asset_name("v2.0.1", "freebsd", "x86_64").is_err());
         Ok(())
     }
 

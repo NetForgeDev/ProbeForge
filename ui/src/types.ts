@@ -169,13 +169,14 @@ export interface ScanProgress {
   has_ipv6_space?: boolean;
 }
 
-export type ScanEvent =
+export type ScanEvent = (
   | { type: "phase_changed"; phase: ScanPhase }
-  | { type: "progress"; } & ScanProgress
+  | ({ type: "progress" } & ScanProgress)
   | { type: "result_batch"; results: ScanResult[] }
   | { type: "warning"; message: string }
   | { type: "finished"; total_passed: number; elapsed_ms: number }
-  | { type: "failed"; error: string };
+  | { type: "failed"; error: string }
+) & { scan_id?: number; plugin_id?: string };
 
 export interface InstalledCoreInfo {
   tag: string;
@@ -255,7 +256,7 @@ export const DEFAULT_SETTINGS: ScanSettings = {
   weights: PRESET_WEIGHTS.balanced,
   ports: [443],
   custom_cidrs: [...CLOUDFLARE_DEFAULT_CIDRS],
-  max_candidates: 300,
+  max_candidates: 400,
   ipv4_per_slash24: 4,
   ipv6_per_prefix: 16,
   subnet_prune_threshold: 5,
@@ -265,14 +266,14 @@ export const DEFAULT_SETTINGS: ScanSettings = {
   max_concurrency: 128,
   enable_tls_probe: true,
   enable_edge_trace: true,
-  enable_throughput: false,
+  enable_throughput: true,
   enable_ws_upgrade: false,
   enable_quic_probe: false,
   ws_path: null,
   trace_path: "/cdn-cgi/trace",
   sample_count: 5,
-  download_bytes: 128 * 1024,
-  upload_bytes: 32 * 1024,
+  download_bytes: 256 * 1024,
+  upload_bytes: 64 * 1024,
   download_url: "https://speed.cloudflare.com/__down",
   upload_url: "https://speed.cloudflare.com/__up",
   allowed_pops: [],

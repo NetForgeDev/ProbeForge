@@ -174,9 +174,22 @@ fn patch_outbound_destination(
         settings.insert("port".to_string(), port_val);
         return Ok(());
     }
+    if let Some(first) = settings
+        .get_mut("peers")
+        .and_then(Value::as_array_mut)
+        .and_then(|arr| arr.first_mut())
+        .and_then(Value::as_object_mut)
+    {
+        let endpoint = match ip {
+            IpAddr::V4(v4) => format!("{v4}:{port}"),
+            IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+        };
+        first.insert("endpoint".to_string(), Value::String(endpoint));
+        return Ok(());
+    }
 
     Err(CoreError::InvalidConfig(
-        "could not locate destination address inside raw outbound settings (expected vnext[0], servers[0], or address)".to_string(),
+        "could not locate destination address inside raw outbound settings (expected vnext[0], servers[0], peers[0].endpoint, or address)".to_string(),
     ))
 }
 

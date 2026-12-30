@@ -8,8 +8,17 @@ import {
   Shield, Trash2,
   XCircle,
 } from "lucide-react";
-import { useState } from "react";
-import { previewOutboundJson, validateCoreConfig } from "../api";
+import { useEffect, useState } from "react";
+import {
+  downloadCustomCore,
+  downloadUsqueCore,
+  getInstalledCustomCore,
+  getInstalledUsque,
+  listPlugins,
+  previewOutboundJson,
+  validateCoreConfig,
+  type PluginDescriptor,
+} from "../api";
 import { t } from "../i18n";
 import { ConfirmModal } from "./ConfirmModal";
 import type { InstalledCoreInfo, Lang, ScanSettings } from "../types";
@@ -32,6 +41,72 @@ export function CoreManagerView({
   onDownloadCore,
 }: CoreManagerViewProps) {
   const [validating, setValidating] = useState(false);
+  const [usqueInfo, setUsqueInfo] = useState<InstalledCoreInfo | null>(null);
+  const [downloadingUsque, setDownloadingUsque] = useState(false);
+  const [usqueError, setUsqueError] = useState<string | null>(null);
+  type ExternalCoreItem = NonNullable<PluginDescriptor["manifest"]["external_cores"]>[number];
+  const [pluginCores, setPluginCores] = useState<ExternalCoreItem[]>([]);
+  const [customCoreInfo, setCustomCoreInfo] = useState<Record<string, InstalledCoreInfo | null>>({});
+  const [downloadingCustom, setDownloadingCustom] = useState<string | null>(null);
+  const [customCoreErr, setCustomCoreErr] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    getInstalledUsque()
+      .then((info) => {
+        if (info) setUsqueInfo(info);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    listPlugins()
+      .then((plugins) => {
+        const seen = new Set<string>(["xray-patterniha", "usque"]);
+        const extras: ExternalCoreItem[] = [];
+        for (const p of plugins) {
+          for (const c of p.manifest.external_cores ?? []) {
+            if (!seen.has(c.engine_id)) {
+              seen.add(c.engine_id);
+              extras.push(c);
+            }
+          }
+        }
+        setPluginCores(extras);
+        for (const c of extras) {
+          getInstalledCustomCore(c.engine_id)
+            .then((info) =>
+              setCustomCoreInfo((prev) => ({ ...prev, [c.engine_id]: info })),
+            )
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleDownloadCustomCore = async (engineId: string) => {
+    setDownloadingCustom(engineId);
+    setCustomCoreErr((prev) => ({ ...prev, [engineId]: "" }));
+    try {
+      const info = await downloadCustomCore(engineId);
+      setCustomCoreInfo((prev) => ({ ...prev, [engineId]: info }));
+    } catch (err: unknown) {
+      setCustomCoreErr((prev) => ({ ...prev, [engineId]: String(err) }));
+    } finally {
+      setDownloadingCustom(null);
+    }
+  };
+
+  const handleDownloadUsque = async () => {
+    setDownloadingUsque(true);
+    setUsqueError(null);
+    try {
+      setUsqueInfo(await downloadUsqueCore());
+    } catch (err: unknown) {
+      setUsqueError(String(err));
+    } finally {
+      setDownloadingUsque(false);
+    }
+  };
   const [confirmClearRaw, setConfirmClearRaw] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -136,9 +211,204 @@ export function CoreManagerView({
           ) : (
             <Download className="h-3.5 w-3.5" />
           )}
-          <span>{downloadingCore ? t(lang, "downloadingCore") : t(lang, "downloadCore")}</span>
+          <span>
+            {downloadingCore
+              ? t(lang, "downloadingCore")
+              : coreInfo
+                ? lang === "fa"
+                  ? "بروزرسانی Xray-core"
+                  : "Update Xray-core"
+                : t(lang, "downloadCore")}
+          </span>
         </button>
       </section>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <section
+          className="flex flex-col justify-between gap-3 rounded-2xl p-4"
+          style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+        >
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Shield className="h-4 w-4" style={{ color: "var(--accent)" }} />
+              <span className="text-sm font-semibold">Diniboy1123/usque</span>
+              <span
+                className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+              >
+                MASQUE H3/H2
+              </span>
+              {usqueInfo ? (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  style={{ background: "var(--success-soft)", color: "var(--success)" }}
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  {usqueInfo.tag}
+                </span>
+              ) : (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
+                >
+                  {t(lang, "coreMissing")}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+              {lang === "fa"
+                ? "هسته متن‌باز Cloudflare WARP MASQUE (RFC 9484 CONNECT-IP) با دانلود مستقیم از گیت‌هاب و تأیید SHA-256."
+                : "Open-source Cloudflare WARP MASQUE (RFC 9484 CONNECT-IP) core with SHA-256 verification."}
+            </p>
+            {usqueInfo && (
+              <div className="flex flex-col gap-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <span className="font-mono-num truncate">
+                  {t(lang, "binaryPathLabel")}: {usqueInfo.binary_path}
+                </span>
+                <span className="font-mono-num truncate">
+                  {t(lang, "sha256Label")}: {usqueInfo.sha256}
+                </span>
+              </div>
+            )}
+            {usqueError && (
+              <span className="font-mono-num text-[11px]" style={{ color: "var(--danger)" }}>
+                {usqueError}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={downloadingUsque}
+            onClick={() => void handleDownloadUsque()}
+            className="inline-flex w-fit items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-60"
+            style={{ background: "var(--accent)" }}
+          >
+            {downloadingUsque ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {downloadingUsque
+                ? t(lang, "downloadingCore")
+                : usqueInfo
+                  ? lang === "fa"
+                    ? "بروزرسانی usque"
+                    : "Update usque"
+                  : lang === "fa"
+                    ? "دانلود usque"
+                    : "Download usque"}
+            </span>
+          </button>
+        </section>
+
+        <section
+          className="flex flex-col gap-2 rounded-2xl p-4"
+          style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Shield className="h-4 w-4" style={{ color: "var(--success)" }} />
+            <span className="text-sm font-semibold">AmneziaWG / WireGuard</span>
+            <span
+              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+              style={{ background: "var(--success-soft)", color: "var(--success)" }}
+            >
+              {lang === "fa" ? "داخلی (Rust)" : "Built-in (Rust)"}
+            </span>
+          </div>
+          <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+            {lang === "fa"
+              ? "مخزن amneziawg-go باینری از پیش‌ساخته‌شده روی GitHub منتشر نمی‌کند. اسکن سریع UDP و ارسال پکت‌های AmneziaWG (Jc/Jmin/Jmax و I1-I5) و تولید کلید X25519 همگی به‌صورت داخلی در Rust اجرا می‌شوند و برای WireGuard استاندارد نیز از همین Xray-core استفاده می‌شود."
+              : "amneziawg-go publishes no prebuilt GitHub releases. ProbeForge runs WireGuard/AmneziaWG decoy & CPS (I1-I5) probing and X25519 keygen natively in pure Rust, and uses Xray-core for stock WireGuard tunnels."}
+          </p>
+        </section>
+      </div>
+
+      {pluginCores.length > 0 && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {pluginCores.map((core) => {
+            const info = customCoreInfo[core.engine_id] ?? null;
+            const busy = downloadingCustom === core.engine_id;
+            const err = customCoreErr[core.engine_id];
+            return (
+              <section
+                key={core.engine_id}
+                className="flex flex-col justify-between gap-3 rounded-2xl p-4"
+                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+              >
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Shield className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                    <span className="text-sm font-semibold">
+                      {core.name[lang] || core.name.en}
+                    </span>
+                    <span
+                      className="font-mono-num rounded-full px-2 py-0.5 text-[10px]"
+                      style={{ background: "var(--bg-elevated)", color: "var(--text-muted)" }}
+                    >
+                      {core.github_repo}
+                    </span>
+                    {info ? (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                        style={{ background: "var(--success-soft)", color: "var(--success)" }}
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        {info.tag}
+                      </span>
+                    ) : (
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                        style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
+                      >
+                        {t(lang, "coreMissing")}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                    {core.description[lang] || core.description.en}
+                  </p>
+                  {info && (
+                    <div className="flex flex-col gap-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      <span className="font-mono-num truncate">
+                        {t(lang, "binaryPathLabel")}: {info.binary_path}
+                      </span>
+                      <span className="font-mono-num truncate">
+                        {t(lang, "sha256Label")}: {info.sha256}
+                      </span>
+                    </div>
+                  )}
+                  {err && (
+                    <span className="font-mono-num text-[11px]" style={{ color: "var(--danger)" }}>
+                      {err}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleDownloadCustomCore(core.engine_id)}
+                  className="inline-flex w-fit items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-60"
+                  style={{ background: "var(--accent)" }}
+                >
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                  <span>
+                    {busy
+                      ? t(lang, "downloadingCore")
+                      : info
+                        ? lang === "fa"
+                          ? "بروزرسانی"
+                          : "Update"
+                        : lang === "fa"
+                          ? "دانلود"
+                          : "Download"}
+                  </span>
+                </button>
+              </section>
+            );
+          })}
+        </div>
+      )}
 
       <section
         className="flex flex-col gap-3 rounded-2xl p-4"

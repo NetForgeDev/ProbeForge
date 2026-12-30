@@ -126,12 +126,19 @@ export function DynamicSettingsForm({
                   placeholder={field.placeholder ?? undefined}
                   className="pf-input font-mono-num"
                   value={raw == null ? "" : String(raw)}
-                  onChange={(e) =>
-                    setKey(
-                      field.key,
-                      field.kind === "number" ? Number(e.target.value) : e.target.value,
-                    )
-                  }
+                  onChange={(e) => {
+                    if (field.kind === "number") {
+                      const rawNum = e.target.value.trim();
+                      if (rawNum === "") {
+                        setKey(field.key, field.default_value);
+                        return;
+                      }
+                      const num = Number(rawNum);
+                      if (Number.isFinite(num)) setKey(field.key, num);
+                    } else {
+                      setKey(field.key, e.target.value);
+                    }
+                  }}
                 />
                 {hint && (
                   <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>

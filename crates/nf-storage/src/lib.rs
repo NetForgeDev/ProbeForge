@@ -329,6 +329,31 @@ impl PluginStorage for SqliteStorage {
         .await
         .map_err(join_err)?
     }
+
+    async fn load_ranges(&self, dataset_id: &str) -> CoreResult<Option<Vec<String>>> {
+        let Some(raw) = self.load_kv("__ranges__", "datasets_v1").await? else {
+            return Ok(None);
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return Ok(None);
+        };
+        let slug = dataset_id.trim().to_ascii_lowercase();
+        let Some(items) = parsed
+            .get(&slug)
+            .and_then(|entry| entry.get("cidrs"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            return Ok(None);
+        };
+        let cidrs: Vec<String> = items
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        Ok((!cidrs.is_empty()).then_some(cidrs))
+    }
 }
 
 fn lock_conn(conn: &Arc<Mutex<Connection>>) -> CoreResult<std::sync::MutexGuard<'_, Connection>> {

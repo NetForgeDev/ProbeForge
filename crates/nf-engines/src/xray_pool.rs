@@ -6,7 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use nf_config::ProxyEndpoint;
 use nf_core::{CoreError, CoreResult, ProbeContext, ProxyEngine, ScanResult};
-use nf_probes::tls_util::{build_tls_config, read_http_response};
+use nf_probes::tls_util::{
+    build_tls_config, parse_cf_trace, read_http_response, stream_http_download, stream_http_upload,
+};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -25,12 +27,10 @@ pub enum OutboundTemplate {
     RawJson(serde_json::Value),
 }
 
-const CHUNK_SIZE: usize = 8192;
-const ZERO_CHUNK: [u8; CHUNK_SIZE] = [0u8; CHUNK_SIZE];
 const STARTUP_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Removes temporary generated Xray configs automatically when dropped.
-struct TempConfigGuard(PathBuf);
+pub(crate) struct TempConfigGuard(pub(crate) PathBuf);
 
 impl Drop for TempConfigGuard {
     fn drop(&mut self) {
@@ -159,7 +159,7 @@ impl ProxyEngine for XrayPatternihaEngine {
                 .spawn()
                 .map_err(|e| CoreError::Engine(format!("failed to launch Xray: {e}")))?;
 
-            let ready = wait_for_port(&mut child, slots[0].local_port, STARTUP_DEADLINE, ctx).await;
+            let ready = wait_for_ports(&mut child, &ports, STARTUP_DEADLINE, ctx).await;
             if let Err(err) = ready {
                 let _ = child.kill().await;
                 return Err(err);
@@ -193,6 +193,16 @@ impl ProxyEngine for XrayPatternihaEngine {
                                 target.metrics.core_ttfb_ms = Some(m.ttfb_ms);
                                 target.metrics.core_download_mbps = m.download_mbps;
                                 target.metrics.core_upload_mbps = m.upload_mbps;
+                                if let Some(edge) = m.edge {
+                                    let target_edge =
+                                        target.metrics.edge.get_or_insert_with(Default::default);
+                                    if edge.pop_code.is_some() {
+                                        target_edge.pop_code = edge.pop_code;
+                                    }
+                                    if edge.country.is_some() {
+                                        target_edge.country = edge.country;
+                                    }
+                                }
                             }
                             Err(CoreError::Cancelled) => {
                                 set.abort_all();
@@ -217,14 +227,15 @@ impl ProxyEngine for XrayPatternihaEngine {
 }
 
 #[derive(Debug, Default)]
-struct TunnelMetrics {
-    ttfb_ms: f64,
-    download_mbps: Option<f64>,
-    upload_mbps: Option<f64>,
+pub(crate) struct TunnelMetrics {
+    pub(crate) ttfb_ms: f64,
+    pub(crate) download_mbps: Option<f64>,
+    pub(crate) upload_mbps: Option<f64>,
+    pub(crate) edge: Option<nf_core::EdgeMeta>,
 }
 
-/// Allocates ephemeral localhost ports by binding and releasing listeners before Xray starts.
-async fn reserve_local_ports(count: usize) -> CoreResult<Vec<u16>> {
+/// Allocates ephemeral localhost ports by binding and releasing listeners before launching a core.
+pub(crate) async fn reserve_local_ports(count: usize) -> CoreResult<Vec<u16>> {
     let mut listeners = Vec::with_capacity(count);
     let mut ports = Vec::with_capacity(count);
     for _ in 0..count {
@@ -273,14 +284,14 @@ async fn read_child_output(child: &mut tokio::process::Child) -> String {
     parts.join(" | ")
 }
 
-async fn wait_for_port(
+pub(crate) async fn wait_for_ports(
     child: &mut tokio::process::Child,
-    port: u16,
+    ports: &[u16],
     deadline_dur: Duration,
     ctx: &ProbeContext,
 ) -> CoreResult<()> {
     let deadline = Instant::now() + deadline_dur;
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut pending: Vec<u16> = ports.to_vec();
     loop {
         if ctx.cancel.is_cancelled() {
             return Err(CoreError::Cancelled);
@@ -294,14 +305,23 @@ async fn wait_for_port(
             };
             return Err(CoreError::Engine(msg));
         }
-        if TcpStream::connect(addr).await.is_ok() {
+        let mut still_waiting = Vec::with_capacity(pending.len());
+        for port in pending {
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            if TcpStream::connect(addr).await.is_err() {
+                still_waiting.push(port);
+            }
+        }
+        pending = still_waiting;
+        if pending.is_empty() {
             return Ok(());
         }
         if Instant::now() >= deadline {
             let detail = read_child_output(child).await;
             let msg = if detail.is_empty() {
                 format!(
-                    "Xray inbound on 127.0.0.1:{port} did not become ready within {} ms",
+                    "Xray inbound(s) {:?} did not become ready within {} ms",
+                    pending,
                     deadline_dur.as_millis()
                 )
             } else {
@@ -425,7 +445,7 @@ async fn socks5_tls_connect(
     Ok(stream)
 }
 
-async fn probe_through_socks(
+pub(crate) async fn probe_through_socks(
     socks_port: u16,
     url_204: &str,
     ctx: &ProbeContext,
@@ -469,11 +489,41 @@ async fn probe_through_socks(
         _ => None,
     };
 
+    let edge = probe_cf_trace_through_socks(socks_port, ctx).await;
+
     Ok(TunnelMetrics {
         ttfb_ms,
         download_mbps,
         upload_mbps,
+        edge,
     })
+}
+
+async fn probe_cf_trace_through_socks(
+    socks_port: u16,
+    ctx: &ProbeContext,
+) -> Option<nf_core::EdgeMeta> {
+    let target = HttpTarget {
+        host: "cp.cloudflare.com".to_string(),
+        port: 443,
+        path: "/cdn-cgi/trace".to_string(),
+    };
+    let mut stream = socks5_tls_connect(socks_port, &target, ctx).await.ok()?;
+    let req = "GET /cdn-cgi/trace HTTP/1.1\r\nHost: cp.cloudflare.com\r\nUser-Agent: ProbeForge\r\nConnection: close\r\n\r\n";
+    tokio::time::timeout(ctx.timeout, stream.write_all(req.as_bytes()))
+        .await
+        .ok()?
+        .ok()?;
+    let resp = read_http_response(&mut stream, 8192, ctx.timeout)
+        .await
+        .ok()?;
+    drop(stream);
+    if !(200..300).contains(&resp.status) {
+        return None;
+    }
+    let body = String::from_utf8_lossy(&resp.body);
+    let parsed = parse_cf_trace(&body);
+    (parsed.pop_code.is_some() || parsed.country.is_some()).then_some(parsed)
 }
 
 async fn tunnel_download(
@@ -485,33 +535,16 @@ async fn tunnel_download(
     let target = parse_https_target(url)?;
     let sep = if target.path.contains('?') { '&' } else { '?' };
     let mut stream = socks5_tls_connect(socks_port, &target, ctx).await?;
-    let req = format!(
-        "GET {}{sep}bytes={target_bytes} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        target.path, target.host
-    );
-    let started = Instant::now();
-    stream.write_all(req.as_bytes()).await?;
-    let mut buf = [0u8; CHUNK_SIZE];
-    let mut total = 0usize;
-    let deadline = Instant::now() + ctx.timeout;
-    while total < target_bytes.saturating_add(4096) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        match tokio::time::timeout(left, stream.read(&mut buf)).await {
-            Ok(Ok(0)) => break,
-            Ok(Ok(n)) => total = total.saturating_add(n),
-            _ => break,
-        }
-    }
-    let secs = started.elapsed().as_secs_f64();
-    if total == 0 || secs <= 0.0 {
-        return Err(CoreError::Network(
-            "tunnel download returned 0 bytes".to_string(),
-        ));
-    }
-    Ok((total as f64 * 8.0) / secs / 1_000_000.0)
+    let full_path = format!("{}{sep}bytes={target_bytes}", target.path);
+    stream_http_download(
+        &mut stream,
+        &target.host,
+        &full_path,
+        target_bytes,
+        ctx.timeout,
+        &ctx.cancel,
+    )
+    .await
 }
 
 async fn tunnel_upload(
@@ -522,28 +555,15 @@ async fn tunnel_upload(
 ) -> CoreResult<f64> {
     let target = parse_https_target(url)?;
     let mut stream = socks5_tls_connect(socks_port, &target, ctx).await?;
-    let head = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/octet-stream\r\nContent-Length: {payload_bytes}\r\nConnection: close\r\n\r\n",
-        target.path, target.host
-    );
-    let started = Instant::now();
-    stream.write_all(head.as_bytes()).await?;
-    let mut rem = payload_bytes;
-    while rem > 0 {
-        let n = rem.min(CHUNK_SIZE);
-        stream.write_all(&ZERO_CHUNK[..n]).await?;
-        rem -= n;
-    }
-    let _ = stream.flush().await;
-    let resp = read_http_response(&mut stream, 4096, ctx.timeout).await?;
-    let secs = started.elapsed().as_secs_f64();
-    if !(200..300).contains(&resp.status) || secs <= 0.0 {
-        return Err(CoreError::Network(format!(
-            "tunnel upload returned HTTP {}",
-            resp.status
-        )));
-    }
-    Ok((payload_bytes as f64 * 8.0) / secs / 1_000_000.0)
+    stream_http_upload(
+        &mut stream,
+        &target.host,
+        &target.path,
+        payload_bytes,
+        ctx.timeout,
+        &ctx.cancel,
+    )
+    .await
 }
 
 #[cfg(test)]

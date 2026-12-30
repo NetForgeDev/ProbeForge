@@ -10,21 +10,21 @@ ProbeForge (`NetForgeDev/ProbeForge`) is a high-precision, low-overhead extensib
 - `crates/nf-engines`: External proxy core adapters implementing `ProxyEngine` (default: `patterniha/Xray-core`).
 - `crates/nf-scanner`: Multi-stage funnel orchestrator, AIMD concurrency limiter, drift recheck, and weighted scoring.
 - `crates/nf-storage`: SQLite persistence for profiles, custom ranges, and scan history.
-- `crates/nf-export`: Export adapters implementing `Exporter` (TXT, CSV, JSON, Clash/Sing-box, updated share URIs).
+- `crates/nf-export`: Export adapters implementing `Exporter` (TXT, CSV, JSON, updated share URIs; future: Clash/Sing-box).
 - `crates/nf-cli`: Thin CLI/TUI front-end over the shared engine.
-- `crates/nf-desktop`: Thin Tauri v2 IPC adapter only (batched progress events; no scanning logic).
-- `ui/`: React 19 + TypeScript + Tailwind CSS + shadcn/ui frontend (Linear-inspired Dark/Light, RTL/LTR i18n).
+- `crates/nf-desktop`: Tauri v2 IPC adapter (`scan_id`/`plugin_id`-tagged events, `get_default_settings`, `export_plugin_results`), plugin registry (`src/plugins.rs`), shared offline range store (`src/range_store.rs`), and GitHub Releases updater (`src/updater.rs`).
+- `ui/`: React 19 + TypeScript + Tailwind CSS v4 frontend (6 themes, RTL/LTR i18n, dynamic `PluginView` + `DynamicSettingsForm` for registered plugins).
 
 ## Commands
 - Rust format check: `cargo fmt --all -- --check`
-- Rust strict lint: `cargo clippy --workspace --all-targets -- -D warnings`
-- Rust tests: `cargo test --workspace`
-- Frontend checks (in `ui/`): `pnpm lint && pnpm typecheck && pnpm build`
+- Rust strict lint: `cargo clippy --workspace --exclude nf-desktop --all-targets -- -D warnings`
+- Rust tests: `cargo test --workspace --exclude nf-desktop`
+- Frontend checks (in `ui/`): `npm run typecheck && npm run build`
 
 ## Invariants (Do / Don't)
 - **DO** keep all networking, URI parsing, scoring, and process orchestration inside `crates/*`, never in `nf-desktop` or `ui/`.
 - **DO** extend features (e.g., WARP, new proxy cores, new exporters) by implementing traits in `nf-core` rather than editing pipeline orchestration.
-- **DO** build new scanner modules as standalone crates implementing `nf_core::ScannerPlugin` following `docs/PLUGIN_SDK.md`, and register them in `crates/nf-desktop/src/plugins.rs` (one line).
+- **DO** build new scanner modules as standalone crates implementing `nf_core::ScannerPlugin` following `docs/PLUGIN_SDK.md`, and register them in `crates/nf-desktop/src/plugins.rs` (one line). `AppRail` and `PluginView` auto-render registered plugins and custom exports.
 - **DO** thread `CancellationToken` through every async task, socket operation, and external subprocess.
 - **DO** batch/throttle scan progress events before sending them over Tauri IPC.
 - **DO** test both download and upload directions when scoring candidates; never sort solely by ICMP/TCP ping.

@@ -18,7 +18,7 @@ pub use models::{
 };
 pub use plugin::{
     ColumnAlign, ColumnDef, ColumnKind, CoreBinaryInfo, CoreProvider, ExportFormatDef,
-    HostServices, LocalizedText, PluginManifest, PluginStorage, ScannerPlugin, SelectOption,
-    SettingField, SettingFieldKind,
+    ExternalCoreDef, HostServices, LocalizedText, PluginManifest, PluginStorage, ScannerPlugin,
+    SelectOption, SettingField, SettingFieldKind,
 };
 pub use traits::{Exporter, IpSource, Probe, ProxyEngine, Scorer};

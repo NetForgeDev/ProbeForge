@@ -45,6 +45,21 @@ pub enum DnsTransport {
     Udp,
     Tcp,
     UdpAndTcp,
+    Dot,
+    Doh,
+    Doq,
+    Doh3,
+    Dnscrypt,
+    Odoh,
+    All,
+}
+
+fn default_doh_path() -> String {
+    "/dns-query".to_string()
+}
+
+fn default_dnscrypt_provider() -> String {
+    "2.dnscrypt-cert.".to_string()
 }
 
 /// Complete settings deserialized from `DynamicSettingsForm`.
@@ -69,6 +84,16 @@ pub struct DnsSettings {
     pub burst_count: usize,
     #[serde(default)]
     pub custom_targets: String,
+    #[serde(default)]
+    pub doh_sni: String,
+    #[serde(default = "default_doh_path")]
+    pub doh_path: String,
+    #[serde(default)]
+    pub dot_sni: String,
+    #[serde(default)]
+    pub allow_insecure_tls: bool,
+    #[serde(default = "default_dnscrypt_provider")]
+    pub dnscrypt_provider: String,
 }
 
 impl Default for DnsSettings {
@@ -91,6 +116,11 @@ impl Default for DnsSettings {
             require_nxdomain: true,
             burst_count: 3,
             custom_targets: String::new(),
+            doh_sni: String::new(),
+            doh_path: default_doh_path(),
+            dot_sni: String::new(),
+            allow_insecure_tls: false,
+            dnscrypt_provider: default_dnscrypt_provider(),
         }
     }
 }

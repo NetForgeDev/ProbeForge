@@ -4,6 +4,7 @@ pub mod codec;
 pub mod exporters;
 pub mod models;
 pub mod probe;
+pub mod transports;
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use nf_core::ExportFormatDef;
+use nf_core::ExternalCoreDef;
 use nf_core::{
     ColumnAlign, ColumnDef, ColumnKind, CoreError, CoreResult, HostServices, IpSource,
     LocalizedText, PluginManifest, ScanEvent, ScanPhase, ScanProgress, ScanResult, ScannerPlugin,
@@ -18,6 +20,7 @@ use nf_core::{
 };
 use nf_targets::{CidrIpSource, SamplerConfig};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use tokio::task::JoinSet;
 
 use crate::models::{DnsSettings, DEFAULT_PUBLIC_RESOLVERS};
@@ -150,6 +153,13 @@ impl ScannerPlugin for DnsPlugin {
                     sortable: true,
                 },
                 ColumnDef {
+                    field_path: "protocols".to_string(),
+                    label: LocalizedText::new("Protocols", "پروتکل‌ها"),
+                    align: ColumnAlign::Start,
+                    kind: ColumnKind::Text,
+                    sortable: false,
+                },
+                ColumnDef {
                     field_path: "checks".to_string(),
                     label: LocalizedText::new("Checks", "تست‌ها"),
                     align: ColumnAlign::Center,
@@ -221,7 +231,43 @@ impl ScannerPlugin for DnsPlugin {
                     file_extension: "json".to_string(),
                 },
             ],
-            external_cores: Vec::new(),
+            external_cores: vec![
+                ExternalCoreDef {
+                    engine_id: "vaydns-client".to_string(),
+                    name: LocalizedText::new("VayDNS Client", "کلاینت VayDNS"),
+                    description: LocalizedText::new(
+                        "Optimized DNSTT-compatible DNS tunnel client (CC0-1.0) supporting TXT/A/CNAME/MX.",
+                        "کلاینت تانل DNS بهینه‌شده سازگار با DNSTT با پشتیبانی از TXT/A/CNAME/MX.",
+                    ),
+                    github_repo: "net2share/vaydns".to_string(),
+                    asset_names: BTreeMap::from([
+                        ("windows/x86_64".to_string(), "vaydns-client-windows-amd64.exe".to_string()),
+                        ("linux/x86_64".to_string(), "vaydns-client-linux-amd64".to_string()),
+                        ("linux/aarch64".to_string(), "vaydns-client-linux-arm64".to_string()),
+                        ("macos/x86_64".to_string(), "vaydns-client-darwin-amd64".to_string()),
+                        ("macos/aarch64".to_string(), "vaydns-client-darwin-arm64".to_string()),
+                    ]),
+                    binary_name: "vaydns-client".to_string(),
+                },
+                ExternalCoreDef {
+                    engine_id: "masterdnsvpn".to_string(),
+                    name: LocalizedText::new("MasterDnsVPN Client", "کلاینت MasterDnsVPN"),
+                    description: LocalizedText::new(
+                        "Low-overhead multi-resolver ARQ DNS VPN client (MIT) built for restricted networks.",
+                        "کلاینت VPN روی DNS با سربار بسیار کم، چند-Resolver هم‌زمان و تست MTU خودکار.",
+                    ),
+                    github_repo: "masterking32/MasterDnsVPN".to_string(),
+                    asset_names: BTreeMap::from([
+                        ("windows/x86_64".to_string(), "MasterDnsVPN_Client_Windows_AMD64.zip".to_string()),
+                        ("windows/aarch64".to_string(), "MasterDnsVPN_Client_Windows_ARM64.zip".to_string()),
+                        ("linux/x86_64".to_string(), "MasterDnsVPN_Client_Linux_AMD64.zip".to_string()),
+                        ("linux/aarch64".to_string(), "MasterDnsVPN_Client_Linux_ARM64.zip".to_string()),
+                        ("macos/x86_64".to_string(), "MasterDnsVPN_Client_MacOS_AMD64.zip".to_string()),
+                        ("macos/aarch64".to_string(), "MasterDnsVPN_Client_MacOS_ARM64.zip".to_string()),
+                    ]),
+                    binary_name: "MasterDnsVPN".to_string(),
+                },
+            ],
         }
     }
 
@@ -252,6 +298,34 @@ impl ScannerPlugin for DnsPlugin {
                     SelectOption {
                         value: "udp_and_tcp".to_string(),
                         label: LocalizedText::new("UDP + TCP :53", "UDP + TCP :53"),
+                    },
+                    SelectOption {
+                        value: "dot".to_string(),
+                        label: LocalizedText::new("DoT :853 (TLS)", "DoT :853 (TLS)"),
+                    },
+                    SelectOption {
+                        value: "doh".to_string(),
+                        label: LocalizedText::new("DoH :443 (HTTPS)", "DoH :443 (HTTPS)"),
+                    },
+                    SelectOption {
+                        value: "doq".to_string(),
+                        label: LocalizedText::new("DoQ :853 (QUIC)", "DoQ :853 (QUIC)"),
+                    },
+                    SelectOption {
+                        value: "doh3".to_string(),
+                        label: LocalizedText::new("DoH3 :443 (QUIC)", "DoH3 :443 (QUIC)"),
+                    },
+                    SelectOption {
+                        value: "dnscrypt".to_string(),
+                        label: LocalizedText::new("DNSCrypt v2", "DNSCrypt v2"),
+                    },
+                    SelectOption {
+                        value: "odoh".to_string(),
+                        label: LocalizedText::new("ODoH (RFC 9230)", "ODoH (RFC 9230)"),
+                    },
+                    SelectOption {
+                        value: "all".to_string(),
+                        label: LocalizedText::new("All Protocols", "همه پروتکل‌ها"),
                     },
                 ],
             },
@@ -459,6 +533,69 @@ impl ScannerPlugin for DnsPlugin {
                 max: Some(20.0),
                 options: Vec::new(),
             },
+            SettingField {
+                key: "doh_sni".to_string(),
+                group: LocalizedText::new("Encrypted DNS", "DNS رمزنگاری‌شده"),
+                label: LocalizedText::new("DoH / ODoH SNI", "SNI برای DoH / ODoH"),
+                hint: None,
+                kind: SettingFieldKind::Text,
+                default_value: json!(""),
+                placeholder: Some("cloudflare-dns.com".to_string()),
+                min: None,
+                max: None,
+                options: Vec::new(),
+            },
+            SettingField {
+                key: "doh_path".to_string(),
+                group: LocalizedText::new("Encrypted DNS", "DNS رمزنگاری‌شده"),
+                label: LocalizedText::new("DoH Path", "مسیر DoH"),
+                hint: None,
+                kind: SettingFieldKind::Text,
+                default_value: json!("/dns-query"),
+                placeholder: Some("/dns-query".to_string()),
+                min: None,
+                max: None,
+                options: Vec::new(),
+            },
+            SettingField {
+                key: "dot_sni".to_string(),
+                group: LocalizedText::new("Encrypted DNS", "DNS رمزنگاری‌شده"),
+                label: LocalizedText::new("DoT SNI (Optional)", "SNI برای DoT (اختیاری)"),
+                hint: None,
+                kind: SettingFieldKind::Text,
+                default_value: json!(""),
+                placeholder: Some("dns.google".to_string()),
+                min: None,
+                max: None,
+                options: Vec::new(),
+            },
+            SettingField {
+                key: "dnscrypt_provider".to_string(),
+                group: LocalizedText::new("Encrypted DNS", "DNS رمزنگاری‌شده"),
+                label: LocalizedText::new("DNSCrypt Cert Name", "نام گواهی DNSCrypt"),
+                hint: None,
+                kind: SettingFieldKind::Text,
+                default_value: json!("2.dnscrypt-cert."),
+                placeholder: Some("2.dnscrypt-cert.".to_string()),
+                min: None,
+                max: None,
+                options: Vec::new(),
+            },
+            SettingField {
+                key: "allow_insecure_tls".to_string(),
+                group: LocalizedText::new("Encrypted DNS", "DNS رمزنگاری‌شده"),
+                label: LocalizedText::new("Allow Insecure TLS", "اجازه گواهی نامعتبر TLS"),
+                hint: Some(LocalizedText::new(
+                    "Useful when probing raw IPs without matching SNI.",
+                    "مفید هنگام تست مستقیم IP بدون SNI منطبق.",
+                )),
+                kind: SettingFieldKind::Toggle,
+                default_value: json!(false),
+                placeholder: None,
+                min: None,
+                max: None,
+                options: Vec::new(),
+            },
         ]
     }
 
@@ -494,7 +631,12 @@ impl ScannerPlugin for DnsPlugin {
             return Ok(Vec::new());
         }
 
-        if settings.check_intercept_canary && !matches!(settings.transport, DnsTransport::Tcp) {
+        if settings.check_intercept_canary
+            && matches!(
+                settings.transport,
+                DnsTransport::Udp | DnsTransport::UdpAndTcp | DnsTransport::All
+            )
+        {
             host.emit(ScanEvent::PhaseChanged {
                 phase: ScanPhase::Calibrating,
             })

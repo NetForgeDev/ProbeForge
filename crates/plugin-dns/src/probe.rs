@@ -20,6 +20,7 @@ use crate::models::{
     DnsSettings, DnsTransport, EDNS_SIZE_LADDER, QNAME_LENGTH_LADDER,
     TRANSPARENT_INTERCEPT_CANARIES,
 };
+use crate::transports::{dnscrypt_probe, doh_query, dot_query, odoh_probe, quic_dns_probe};
 
 const MAX_UDP_PACKET: usize = 4096;
 const MATRIX_QTYPES: &[u16] = &[
@@ -52,6 +53,22 @@ pub struct ResolverReport {
     pub max_qname: usize,
     pub records_ok: Vec<&'static str>,
     pub chaos_id: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum QueryTransport<'a> {
+    Udp(&'a UdpSocket),
+    Tcp,
+    Dot,
+    Doh,
+}
+
+fn effective_port(settings: &DnsSettings, default_port: u16) -> u16 {
+    if settings.port == 53 && default_port != 53 {
+        default_port
+    } else {
+        settings.port.max(1)
+    }
 }
 
 impl ResolverReport {
@@ -330,20 +347,173 @@ fn burst_stats(samples: &[f64]) -> (f64, Option<f64>) {
     (p50, Some(devs[devs.len() / 2]))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_query(
-    sock: Option<&UdpSocket>,
-    addr: SocketAddr,
+    transport: QueryTransport<'_>,
+    ip: IpAddr,
+    port: u16,
+    settings: &DnsSettings,
     domain: &str,
     qtype: u16,
     edns: Option<u16>,
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> CoreResult<Option<(DnsResponse, f64)>> {
-    if let Some(s) = sock {
-        udp_query(s, domain, qtype, CLASS_IN, edns, timeout, cancel).await
-    } else {
-        tcp_query(addr, domain, qtype, edns, timeout, cancel).await
+    match transport {
+        QueryTransport::Udp(s) => {
+            udp_query(s, domain, qtype, CLASS_IN, edns, timeout, cancel).await
+        }
+        QueryTransport::Tcp => {
+            tcp_query(
+                SocketAddr::new(ip, port),
+                domain,
+                qtype,
+                edns,
+                timeout,
+                cancel,
+            )
+            .await
+        }
+        QueryTransport::Dot => {
+            dot_query(
+                ip,
+                port,
+                &settings.dot_sni,
+                settings.allow_insecure_tls,
+                domain,
+                qtype,
+                edns,
+                timeout,
+                cancel,
+            )
+            .await
+        }
+        QueryTransport::Doh => {
+            doh_query(
+                ip,
+                port,
+                &settings.doh_sni,
+                &settings.doh_path,
+                settings.allow_insecure_tls,
+                domain,
+                qtype,
+                edns,
+                timeout,
+                cancel,
+            )
+            .await
+        }
     }
+}
+
+fn direct_proto_result(ip: IpAddr, port: u16, proto: &str, rtt_ms: f64) -> ScanResult {
+    let score = (60.0 + 40.0 / (1.0 + rtt_ms.max(0.0) / 180.0)).clamp(0.0, 100.0);
+    let mut edge = EdgeMeta {
+        provider: Some("dns-tunnel".to_string()),
+        ..EdgeMeta::default()
+    };
+    edge.extra
+        .insert("protocols".to_string(), proto.to_string());
+    edge.extra.insert("checks".to_string(), "1/1".to_string());
+    edge.extra.insert("flags".to_string(), proto.to_string());
+    edge.extra.insert("edns".to_string(), "—".to_string());
+    edge.extra.insert("max_qname".to_string(), "—".to_string());
+    edge.extra.insert("records".to_string(), "—".to_string());
+    edge.extra.insert("engines".to_string(), proto.to_string());
+    edge.extra
+        .insert("hijack".to_string(), "TLS/QUIC".to_string());
+    ScanResult {
+        candidate: TargetCandidate::new(ip, port, nf_targets::subnet_bucket_key(ip)),
+        passed_stages: vec![ProbeStage::Custom(proto.to_ascii_lowercase())],
+        metrics: ProbeMetrics {
+            http_p50_ms: Some(rtt_ms),
+            edge: Some(edge),
+            ..ProbeMetrics::default()
+        },
+        score,
+        verified_by_core: false,
+        failure_reason: None,
+    }
+}
+
+async fn probe_all_protocols(
+    ip: IpAddr,
+    settings: &DnsSettings,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> CoreResult<Vec<&'static str>> {
+    let base = if settings.test_domain.trim().is_empty() {
+        "cloudflare.com"
+    } else {
+        settings.test_domain.trim()
+    };
+    let (tcp_res, dot_res, doh_res, doq_res, doh3_res, crypt_res, odoh_res) = tokio::join!(
+        tcp_query(
+            SocketAddr::new(ip, 53),
+            base,
+            QTYPE_A,
+            Some(1232),
+            timeout,
+            cancel
+        ),
+        dot_query(
+            ip,
+            853,
+            &settings.dot_sni,
+            settings.allow_insecure_tls,
+            base,
+            QTYPE_A,
+            Some(1232),
+            timeout,
+            cancel
+        ),
+        doh_query(
+            ip,
+            443,
+            &settings.doh_sni,
+            &settings.doh_path,
+            settings.allow_insecure_tls,
+            base,
+            QTYPE_A,
+            Some(1232),
+            timeout,
+            cancel
+        ),
+        quic_dns_probe(ip, 853, timeout, cancel),
+        quic_dns_probe(ip, 443, timeout, cancel),
+        dnscrypt_probe(ip, 443, &settings.dnscrypt_provider, timeout, cancel),
+        odoh_probe(
+            ip,
+            443,
+            &settings.doh_sni,
+            settings.allow_insecure_tls,
+            timeout,
+            cancel
+        ),
+    );
+    let mut list = Vec::new();
+    if tcp_res?.is_some() {
+        list.push("TCP");
+    }
+    if dot_res?.is_some() {
+        list.push("DoT");
+    }
+    if doh_res?.is_some() {
+        list.push("DoH");
+    }
+    if doq_res?.is_some() {
+        list.push("DoQ");
+    }
+    if doh3_res?.is_some() {
+        list.push("DoH3");
+    }
+    if crypt_res?.is_some() {
+        list.push("DNSCrypt");
+    }
+    if odoh_res?.is_some() {
+        list.push("ODoH");
+    }
+    Ok(list)
 }
 
 /// Runs Stage 1 + Stage 2 DNS resolver checks and returns a scored [`ScanResult`] if reachable.
@@ -352,9 +522,50 @@ pub async fn probe_resolver(
     settings: &DnsSettings,
     cancel: &CancellationToken,
 ) -> CoreResult<Option<ScanResult>> {
-    let port = settings.port.max(1);
-    let addr = SocketAddr::new(ip, port);
     let timeout = Duration::from_millis(settings.timeout_ms.clamp(250, 15000));
+    match settings.transport {
+        DnsTransport::Doq => {
+            let p = effective_port(settings, 853);
+            return Ok(quic_dns_probe(ip, p, timeout, cancel)
+                .await?
+                .map(|rtt| direct_proto_result(ip, p, "DoQ", rtt)));
+        }
+        DnsTransport::Doh3 => {
+            let p = effective_port(settings, 443);
+            return Ok(quic_dns_probe(ip, p, timeout, cancel)
+                .await?
+                .map(|rtt| direct_proto_result(ip, p, "DoH3", rtt)));
+        }
+        DnsTransport::Dnscrypt => {
+            let p = effective_port(settings, 443);
+            return Ok(
+                dnscrypt_probe(ip, p, &settings.dnscrypt_provider, timeout, cancel)
+                    .await?
+                    .map(|rtt| direct_proto_result(ip, p, "DNSCrypt", rtt)),
+            );
+        }
+        DnsTransport::Odoh => {
+            let p = effective_port(settings, 443);
+            return Ok(odoh_probe(
+                ip,
+                p,
+                &settings.doh_sni,
+                settings.allow_insecure_tls,
+                timeout,
+                cancel,
+            )
+            .await?
+            .map(|rtt| direct_proto_result(ip, p, "ODoH", rtt)));
+        }
+        _ => {}
+    }
+
+    let port = match settings.transport {
+        DnsTransport::Dot => effective_port(settings, 853),
+        DnsTransport::Doh => effective_port(settings, 443),
+        _ => settings.port.max(1),
+    };
+    let addr = SocketAddr::new(ip, port);
     let base_domain = if settings.test_domain.trim().is_empty() {
         "cloudflare.com"
     } else {
@@ -368,7 +579,7 @@ pub async fn probe_resolver(
 
     let want_udp = matches!(
         settings.transport,
-        DnsTransport::Udp | DnsTransport::UdpAndTcp
+        DnsTransport::Udp | DnsTransport::UdpAndTcp | DnsTransport::All
     );
     let want_tcp = matches!(
         settings.transport,
@@ -376,6 +587,7 @@ pub async fn probe_resolver(
     );
 
     let mut report = ResolverReport::default();
+    let mut supported_protos: Vec<&'static str> = Vec::new();
     let sock = if want_udp {
         let s = bind_udp_for(ip).await?;
         if s.connect(addr).await.is_err() {
@@ -386,24 +598,48 @@ pub async fn probe_resolver(
         None
     };
 
-    // Stage 1: Basic reachability + recursion + censorship IP detection.
-    let base_reply = if let Some(ref s) = sock {
-        udp_query(
-            s,
-            base_domain,
-            QTYPE_A,
-            CLASS_IN,
-            Some(1232),
-            timeout,
-            cancel,
-        )
-        .await?
-    } else {
-        tcp_query(addr, base_domain, QTYPE_A, Some(1232), timeout, cancel).await?
+    let qt = match (settings.transport, sock.as_ref()) {
+        (DnsTransport::Dot, _) => QueryTransport::Dot,
+        (DnsTransport::Doh, _) => QueryTransport::Doh,
+        (_, Some(s)) => QueryTransport::Udp(s),
+        (_, None) => QueryTransport::Tcp,
     };
+    let primary_label = match qt {
+        QueryTransport::Udp(_) => "UDP",
+        QueryTransport::Tcp => "TCP",
+        QueryTransport::Dot => "DoT",
+        QueryTransport::Doh => "DoH",
+    };
+
+    // Stage 1: Basic reachability + recursion + censorship IP detection.
+    let base_reply = send_query(
+        qt,
+        ip,
+        port,
+        settings,
+        base_domain,
+        QTYPE_A,
+        Some(1232),
+        timeout,
+        cancel,
+    )
+    .await?;
     let Some((first_resp, rtt_ms)) = base_reply else {
+        if settings.transport == DnsTransport::All {
+            let extra = probe_all_protocols(ip, settings, timeout, cancel).await?;
+            if let Some(first) = extra.first() {
+                let mut res = direct_proto_result(ip, port, &extra.join(","), 0.0);
+                if let Some(edge) = res.metrics.edge.as_mut() {
+                    edge.extra.insert("protocols".to_string(), extra.join(","));
+                    edge.extra
+                        .insert("engines".to_string(), (*first).to_string());
+                }
+                return Ok(Some(res));
+            }
+        }
         return Ok(None);
     };
+    supported_protos.push(primary_label);
     report.rtt_ms = rtt_ms;
     report.truncated = first_resp.tc;
     if let Some(size) = first_resp.edns_udp_size {
@@ -416,12 +652,11 @@ pub async fn probe_resolver(
 
     // Non-existent random domain check (catches fake NOERROR / NXDOMAIN hijacking).
     let nxd_name = generate_random_qname("nonexistent.invalid", 42);
-    let nxd_reply = if let Some(ref s) = sock {
-        udp_query(s, &nxd_name, QTYPE_A, CLASS_IN, None, timeout, cancel).await?
-    } else {
-        tcp_query(addr, &nxd_name, QTYPE_A, None, timeout, cancel).await?
-    };
-    if let Some((resp, _)) = nxd_reply {
+    if let Some((resp, _)) = send_query(
+        qt, ip, port, settings, &nxd_name, QTYPE_A, None, timeout, cancel,
+    )
+    .await?
+    {
         if resp.rcode == RCODE_NXDOMAIN {
             report.nxd_ok = true;
         } else if resp.rcode == RCODE_NOERROR && !resp.answers.is_empty() {
@@ -433,10 +668,11 @@ pub async fn probe_resolver(
     }
 
     // Stage 2: SlipNet-style core checks (NS, TXT, RND, DPI).
-    let sock_ref = sock.as_ref();
     if let Some((resp, _)) = send_query(
-        sock_ref,
-        addr,
+        qt,
+        ip,
+        port,
+        settings,
         base_domain,
         QTYPE_NS,
         Some(1232),
@@ -448,8 +684,10 @@ pub async fn probe_resolver(
         report.ns_ok = resp.rcode == RCODE_NOERROR && (resp.ancount > 0 || resp.nscount > 0);
     }
     if let Some((resp, _)) = send_query(
-        sock_ref,
-        addr,
+        qt,
+        ip,
+        port,
+        settings,
         base_domain,
         QTYPE_TXT,
         Some(1232),
@@ -463,8 +701,10 @@ pub async fn probe_resolver(
 
     let rnd_domain = generate_random_qname(effective_domain, 40);
     if let Some((resp, _)) = send_query(
-        sock_ref,
-        addr,
+        qt,
+        ip,
+        port,
+        settings,
         &rnd_domain,
         QTYPE_TXT,
         Some(1232),
@@ -482,8 +722,10 @@ pub async fn probe_resolver(
     let dpi_len = settings.dpi_qname_len.clamp(40, 230);
     let dpi_domain = generate_random_qname(effective_domain, dpi_len);
     if let Some((resp, _)) = send_query(
-        sock_ref,
-        addr,
+        qt,
+        ip,
+        port,
+        settings,
         &dpi_domain,
         QTYPE_TXT,
         Some(1232),
@@ -502,8 +744,10 @@ pub async fn probe_resolver(
         for &target_len in QNAME_LENGTH_LADDER {
             let name = generate_random_qname(effective_domain, target_len);
             if let Some((resp, _)) = send_query(
-                sock_ref,
-                addr,
+                qt,
+                ip,
+                port,
+                settings,
                 &name,
                 QTYPE_TXT,
                 Some(1232),
@@ -526,8 +770,10 @@ pub async fn probe_resolver(
     if settings.check_edns_ladder {
         for &size in EDNS_SIZE_LADDER {
             if let Some((resp, _)) = send_query(
-                sock_ref,
-                addr,
+                qt,
+                ip,
+                port,
+                settings,
                 base_domain,
                 QTYPE_TXT,
                 Some(size),
@@ -545,17 +791,27 @@ pub async fn probe_resolver(
     }
 
     if settings.check_record_matrix {
-        for &qt in MATRIX_QTYPES {
-            let probe_name = if matches!(qt, QTYPE_TXT | QTYPE_CNAME | QTYPE_NULL) {
+        for &qtype in MATRIX_QTYPES {
+            let probe_name = if matches!(qtype, QTYPE_TXT | QTYPE_CNAME | QTYPE_NULL) {
                 generate_random_qname(effective_domain, 36)
             } else {
                 base_domain.to_string()
             };
-            if let Some((resp, _)) =
-                send_query(sock_ref, addr, &probe_name, qt, Some(1232), timeout, cancel).await?
+            if let Some((resp, _)) = send_query(
+                qt,
+                ip,
+                port,
+                settings,
+                &probe_name,
+                qtype,
+                Some(1232),
+                timeout,
+                cancel,
+            )
+            .await?
             {
                 if is_usable_reply(&resp) {
-                    report.records_ok.push(qtype_label(qt));
+                    report.records_ok.push(qtype_label(qtype));
                 }
             }
         }
@@ -565,8 +821,10 @@ pub async fn probe_resolver(
 
     if settings.check_case_0x20 {
         let mixed = mix_case_domain(base_domain);
-        if let Some((resp, _)) =
-            send_query(sock_ref, addr, &mixed, QTYPE_A, None, timeout, cancel).await?
+        if let Some((resp, _)) = send_query(
+            qt, ip, port, settings, &mixed, QTYPE_A, None, timeout, cancel,
+        )
+        .await?
         {
             report.case_0x20_ok = resp.question_name == mixed;
         }
@@ -577,6 +835,21 @@ pub async fn probe_resolver(
             tcp_query(addr, base_domain, QTYPE_A, Some(1232), timeout, cancel).await?
         {
             report.tcp_ok = is_usable_reply(&resp);
+            if report.tcp_ok && !supported_protos.contains(&"TCP") {
+                supported_protos.push("TCP");
+            }
+        }
+    }
+
+    if settings.transport == DnsTransport::All {
+        let extras = probe_all_protocols(ip, settings, timeout, cancel).await?;
+        for proto in extras {
+            if proto == "TCP" {
+                report.tcp_ok = true;
+            }
+            if !supported_protos.contains(&proto) {
+                supported_protos.push(proto);
+            }
         }
     }
 
@@ -597,8 +870,10 @@ pub async fn probe_resolver(
         for _ in 0..burst_target {
             let name = generate_random_qname(effective_domain, 48);
             if let Some((resp, ms)) = send_query(
-                sock_ref,
-                addr,
+                qt,
+                ip,
+                port,
+                settings,
                 &name,
                 QTYPE_TXT,
                 Some(1232),
@@ -632,6 +907,8 @@ pub async fn probe_resolver(
         "checks".to_string(),
         format!("{}/6", report.checks_passed()),
     );
+    edge.extra
+        .insert("protocols".to_string(), supported_protos.join(","));
     edge.extra
         .insert("flags".to_string(), report.flags_summary());
     if let Some(loss) = report.drop_rate {

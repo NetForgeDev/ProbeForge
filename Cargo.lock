@@ -2769,12 +2769,17 @@ name = "plugin-dns"
 version = "1.5.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "nf-core",
+ "nf-probes",
  "nf-targets",
  "rand 0.8.8",
+ "reqwest 0.12.28",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
 ]
 

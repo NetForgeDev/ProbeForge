@@ -110,6 +110,21 @@ struct ScanArgs {
     recheck_delay: u64,
     #[arg(long)]
     uri: Option<String>,
+    /// Path to a raw Xray outbound JSON file (preserves decoy/finalmask/xmux verbatim).
+    #[arg(long)]
+    raw_json: Option<PathBuf>,
+    /// Comma-separated CIDRs/IPs or path to a text file with one CIDR/IP per line.
+    #[arg(long)]
+    cidrs: Option<String>,
+    /// Enable Whitelist Hunt (1-per-/24, no pruning, /24 neighbor expansion, L4-only fallback).
+    #[arg(long)]
+    whitelist_hunt: bool,
+    /// Keep scanning continuously until Ctrl+C (or --stop-after hits).
+    #[arg(long)]
+    continuous: bool,
+    /// Stop after collecting N passing candidates (0 = unlimited).
+    #[arg(long, default_value_t = 0)]
+    stop_after: usize,
     #[arg(long)]
     xray_bin: Option<PathBuf>,
     #[arg(long)]
@@ -196,6 +211,24 @@ fn parse_list(raw: &Option<String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn parse_cidrs_arg(raw: Option<&str>) -> CoreResult<Vec<String>> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let path = std::path::Path::new(val);
+    let content = if path.is_file() {
+        std::fs::read_to_string(path)?
+    } else {
+        val.to_string()
+    };
+    Ok(content
+        .split(['\n', '\r', ','])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        .map(ToOwned::to_owned)
+        .collect())
+}
+
 fn build_settings(args: &ScanArgs) -> CoreResult<ScanSettings> {
     let mut settings = ScanSettings {
         mode: match args.mode {
@@ -227,6 +260,18 @@ fn build_settings(args: &ScanArgs) -> CoreResult<ScanSettings> {
     settings.tls.sni = args.sni.clone();
     settings.tls.host_header = args.host.clone();
     settings.core.test_uri = args.uri.clone();
+    if let Some(ref json_path) = args.raw_json {
+        settings.core.raw_outbound_json = Some(std::fs::read_to_string(json_path)?);
+    }
+    settings.custom_cidrs = parse_cidrs_arg(args.cidrs.as_deref())?;
+    if args.whitelist_hunt {
+        settings.whitelist_hunt = true;
+        settings.enable_pruner = false;
+        settings.enable_neighbor_expansion = true;
+        settings.allow_l4_only_fallback = true;
+    }
+    settings.continuous_scan = args.continuous;
+    settings.stop_after_n = args.stop_after;
     settings.core.top_candidates = args.top_core;
     settings.core.pool_batch_size = args.pool_batch;
     settings.core.finalmask = args.finalmask.clone();
@@ -257,8 +302,22 @@ fn build_engine(
     let bin = args.xray_bin.as_ref().ok_or_else(|| {
         CoreError::InvalidConfig("--xray-bin is required when --mode real-core is used".to_string())
     })?;
+    if let Some(ref raw_json) = settings.core.raw_outbound_json {
+        let parsed: serde_json::Value = serde_json::from_str(raw_json)
+            .map_err(|e| CoreError::InvalidConfig(format!("invalid --raw-json content: {e}")))?;
+        let engine = XrayPatternihaEngine::from_raw_json(
+            bin,
+            settings.core.expected_sha256.clone(),
+            parsed,
+            settings.core.pool_batch_size,
+            settings.core.test_url_204.clone(),
+        );
+        return Ok(Some(Arc::new(engine)));
+    }
     let uri = args.uri.as_deref().ok_or_else(|| {
-        CoreError::InvalidConfig("--uri is required when --mode real-core is used".to_string())
+        CoreError::InvalidConfig(
+            "--uri or --raw-json is required when --mode real-core is used".to_string(),
+        )
     })?;
     let template = ProxyEndpoint::parse(uri)?;
     let engine = XrayPatternihaEngine::new(
@@ -277,6 +336,11 @@ async fn run_scan(args: ScanArgs) -> CoreResult<()> {
 
     let mut sampler =
         SamplerConfig::cloudflare_default(settings.ports.clone(), settings.max_candidates);
+    if !settings.custom_cidrs.is_empty() {
+        sampler.name = "custom-cidrs".to_string();
+        sampler.cidrs = settings.custom_cidrs.clone();
+    }
+    sampler.one_per_slash24_first = settings.whitelist_hunt;
     sampler.include_v4 = matches!(
         settings.ip_version,
         IpVersionMode::V4Only | IpVersionMode::DualStack

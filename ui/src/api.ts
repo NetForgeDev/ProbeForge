@@ -30,8 +30,8 @@ export async function exportPluginResults(
   });
 }
 
-export async function cancelScan(): Promise<void> {
-  await invoke("cancel_scan");
+export async function cancelScan(pluginId?: string): Promise<void> {
+  await invoke("cancel_scan", { pluginId: pluginId ?? null });
 }
 
 export async function getInstalledCore(): Promise<InstalledCoreInfo | null> {

@@ -1,12 +1,13 @@
-import { Clock, FolderOpen, History, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Clock, Copy, Download, FolderOpen, History, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   deleteHistorySession,
   clearHistory,
   getHistoryResults,
-  listHistory,
+  listHistory, exportResults,
   type StoredSessionSummary,
 } from "../api";
+import { useCopy } from "../hooks/useCopy";
 import type { Lang, ScanResult } from "../types";
 import { ConfirmModal } from "./ConfirmModal";
 
@@ -38,6 +39,7 @@ export function HistoryView({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewRows, setPreviewRows] = useState<{ id: number; rows: ScanResult[] } | null>(null);
+  const { copiedKey, copy } = useCopy(1300);
   const [pendingConfirm, setPendingConfirm] = useState<
     { kind: "one"; id: number } | { kind: "all" } | null
   >(null);
@@ -172,37 +174,123 @@ export function HistoryView({
         </div>
       )}
 
-      {previewRows && (
-        <div
-          className="flex flex-col gap-2 rounded-2xl p-4"
-          style={{ background: "var(--bg-panel)", border: "1px solid var(--accent)" }}
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-mono-num text-xs font-semibold">
-              #{previewRows.id} · {previewRows.rows.length} {isFa ? "نتیجه" : "results"}
-            </span>
-            <button
-              type="button"
-              onClick={() => setPreviewRows(null)}
-              className="rounded px-2 py-0.5 text-[11px] cursor-pointer"
-              style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+      {previewRows && (() => {
+        const formatEp = (r: ScanResult) =>
+          `${r.candidate.ip.includes(":") ? `[${r.candidate.ip}]` : r.candidate.ip}:${r.candidate.port}`;
+        const exportSession = async (format: "txt" | "csv" | "json") => {
+          try {
+            const content = await exportResults(previewRows.rows, format, null);
+            const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `${activePluginId}-session-${previewRows.id}.${format}`;
+            a.click();
+            URL.revokeObjectURL(url);
+          } catch (err: unknown) {
+            setError(String(err));
+          }
+        };
+        return (
+          <div
+            className="flex flex-col gap-2.5 rounded-2xl p-4"
+            style={{ background: "var(--bg-panel)", border: "1px solid var(--accent)" }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono-num text-xs font-semibold">
+                #{previewRows.id} · {previewRows.rows.length} {isFa ? "نتیجه" : "results"}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void copy(previewRows.rows.map(formatEp).join("\n"), "__hist_all__")}
+                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+                  style={{
+                    background: "var(--bg-elevated)",
+                    color: copiedKey === "__hist_all__" ? "var(--success)" : "var(--text-secondary)",
+                  }}
+                >
+                  {copiedKey === "__hist_all__" ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  <span>{isFa ? "کپی همه" : "Copy All"}</span>
+                </button>
+                {(["txt", "csv", "json"] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => void exportSession(fmt)}
+                    className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium uppercase cursor-pointer"
+                    style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>{fmt}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setPreviewRows(null)}
+                  className="rounded px-2 py-0.5 text-[11px] cursor-pointer"
+                  style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+                >
+                  {isFa ? "بستن" : "Close"}
+                </button>
+              </div>
+            </div>
+            <div
+              className="pf-scroll max-h-64 overflow-auto rounded-xl border"
+              style={{ borderColor: "var(--border-subtle)" }}
             >
-              {isFa ? "بستن" : "Close"}
-            </button>
+              <table className="w-full border-collapse text-xs">
+                <thead
+                  className="sticky top-0"
+                  style={{ background: "var(--bg-elevated)", borderBottom: "1px solid var(--border-subtle)" }}
+                >
+                  <tr>
+                    <th className="px-3 py-1.5 text-start font-medium" style={{ color: "var(--text-muted)" }}>#</th>
+                    <th className="px-3 py-1.5 text-start font-medium" style={{ color: "var(--text-muted)" }}>Endpoint</th>
+                    <th className="px-2 py-1.5 text-start font-medium" style={{ color: "var(--text-muted)" }}>Proto</th>
+                    <th className="px-2 py-1.5 text-end font-medium" style={{ color: "var(--text-muted)" }}>Score</th>
+                    <th className="px-2 py-1.5 text-end font-medium" style={{ color: "var(--text-muted)" }}>RTT (ms)</th>
+                    <th className="px-2 py-1.5" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {previewRows.rows.map((r, i) => {
+                    const ep = formatEp(r);
+                    const proto = r.metrics.edge?.extra?.proto ?? r.metrics.edge?.pop_code ?? "—";
+                    const rtt = r.metrics.core_ttfb_ms ?? r.metrics.http_p50_ms ?? r.metrics.tcp_rtt_ms;
+                    return (
+                      <tr key={`${proto}:${ep}:${i}`} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                        <td className="font-mono-num px-3 py-1.5" style={{ color: "var(--text-muted)" }}>{i + 1}</td>
+                        <td className="font-mono-num px-3 py-1.5">{ep}</td>
+                        <td className="px-2 py-1.5">
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                            style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                          >
+                            {proto.toUpperCase()}
+                          </span>
+                        </td>
+                        <td className="font-mono-num px-2 py-1.5 text-end font-semibold">{r.score.toFixed(1)}</td>
+                        <td className="font-mono-num px-2 py-1.5 text-end">{rtt != null ? rtt.toFixed(1) : "—"}</td>
+                        <td className="px-2 py-1.5 text-end">
+                          <button
+                            type="button"
+                            onClick={() => void copy(ep)}
+                            className="rounded p-1 cursor-pointer"
+                            style={{ color: copiedKey === ep ? "var(--success)" : "var(--text-muted)" }}
+                          >
+                            {copiedKey === ep ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
-          <textarea
-            readOnly
-            rows={8}
-            value={previewRows.rows
-              .map(
-                (r) =>
-                  `${r.candidate.ip}:${r.candidate.port} | score=${r.score.toFixed(1)} | rtt=${(r.metrics.core_ttfb_ms ?? r.metrics.http_p50_ms)?.toFixed(1) ?? "-"}ms`,
-              )
-              .join("\n")}
-            className="pf-input pf-scroll font-mono-num text-[11px]"
-          />
-        </div>
-      )}
+        );
+      })()}
 
       {sessions.length === 0 ? (
         <div

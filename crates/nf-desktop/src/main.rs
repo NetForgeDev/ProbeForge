@@ -32,11 +32,20 @@ const CORES_ROOT_NAME: &str = "cores";
 const CORE_META_FILE: &str = "metadata.json";
 const SCAN_EVENT_NAME: &str = "scan://event";
 
+type CancelRegistry = Arc<Mutex<std::collections::HashMap<String, (u64, CancellationToken)>>>;
+
 struct AppState {
-    active_cancel: Mutex<Option<CancellationToken>>,
+    active_cancels: CancelRegistry,
     active_scan_id: AtomicU64,
     storage: Arc<SqliteStorage>,
     registry: Arc<PluginRegistry>,
+}
+
+async fn clear_cancel_if_current(registry: &CancelRegistry, key: &str, run_id: u64) {
+    let mut guard = registry.lock().await;
+    if guard.get(key).is_some_and(|(id, _)| *id == run_id) {
+        guard.remove(key);
+    }
 }
 
 fn emit_tagged_event(app: &AppHandle, scan_id: u64, plugin_id: &str, event: &ScanEvent) {
@@ -241,10 +250,20 @@ async fn validate_core_config(binary_path: String, raw_json: String) -> Result<S
 }
 
 #[tauri::command]
-async fn cancel_scan(state: State<'_, AppState>) -> Result<(), String> {
-    let mut guard = state.active_cancel.lock().await;
-    if let Some(token) = guard.take() {
-        token.cancel();
+async fn cancel_scan(state: State<'_, AppState>, plugin_id: Option<String>) -> Result<(), String> {
+    let mut guard = state.active_cancels.lock().await;
+    if let Some(id) = plugin_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some((_, token)) = guard.remove(id) {
+            token.cancel();
+        }
+    } else {
+        for (_, (_, token)) in guard.drain() {
+            token.cancel();
+        }
     }
     Ok(())
 }
@@ -423,16 +442,18 @@ async fn warp_autotune(
             })?),
             None => None,
         };
+    const KEY: &str = "warp-autotune";
+    let run_id = state.active_scan_id.fetch_add(1, Ordering::Relaxed) + 1;
     let cancel = CancellationToken::new();
     {
-        let mut guard = state.active_cancel.lock().await;
-        if let Some(prev) = guard.replace(cancel.clone()) {
+        let mut guard = state.active_cancels.lock().await;
+        if let Some((_, prev)) = guard.insert(KEY.to_string(), (run_id, cancel.clone())) {
             prev.cancel();
         }
     }
-    plugin_warp::run_warp_autotune(&settings, parsed_ep, cancel)
-        .await
-        .map_err(|e| e.to_string())
+    let result = plugin_warp::run_warp_autotune(&settings, parsed_ep, cancel).await;
+    clear_cancel_if_current(&state.active_cancels, KEY, run_id).await;
+    result.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -511,11 +532,12 @@ async fn run_plugin(
     let scan_id = state.active_scan_id.fetch_add(1, Ordering::Relaxed) + 1;
     let cancel = CancellationToken::new();
     {
-        let mut guard = state.active_cancel.lock().await;
-        if let Some(prev) = guard.replace(cancel.clone()) {
+        let mut guard = state.active_cancels.lock().await;
+        if let Some((_, prev)) = guard.insert(plugin_id.clone(), (scan_id, cancel.clone())) {
             prev.cancel();
         }
     }
+    let cancels_for_task = state.active_cancels.clone();
 
     let (tx, mut rx) = mpsc::channel::<ScanEvent>(64);
     let emit_app = app.clone();
@@ -540,7 +562,9 @@ async fn run_plugin(
 
     tauri::async_runtime::spawn(async move {
         let started = std::time::Instant::now();
-        match execute_plugin(&registry, &plugin_id, &settings, host).await {
+        let outcome = execute_plugin(&registry, &plugin_id, &settings, host).await;
+        clear_cancel_if_current(&cancels_for_task, &plugin_id, scan_id).await;
+        match outcome {
             Ok(results) => {
                 if !results.is_empty() {
                     let mut history_settings = registry
@@ -622,7 +646,7 @@ fn main() {
                 }
             };
             app.manage(AppState {
-                active_cancel: Mutex::new(None),
+                active_cancels: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 active_scan_id: AtomicU64::new(0),
                 storage: Arc::new(storage),
                 registry: Arc::new(build_default_registry()),

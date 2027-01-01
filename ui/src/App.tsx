@@ -311,7 +311,7 @@ export function App() {
 
   const handleStop = async () => {
     try {
-      await cancelScan();
+      await cancelScan(CLOUDFLARE_PLUGIN_ID);
     } catch (err: unknown) {
       setWarnings((prev) => [String(err), ...prev]);
     }

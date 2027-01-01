@@ -239,7 +239,7 @@ export function PluginView({ lang, plugin }: PluginViewProps) {
           {running ? (
             <button
               type="button"
-              onClick={() => void cancelScan()}
+              onClick={() => void cancelScan(pluginId)}
               className="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-white cursor-pointer"
               style={{ background: "var(--danger)" }}
             >

@@ -887,6 +887,28 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
                       />
                     </label>
                   ))}
+                  {settings.amnezia.version === "self_hosted_v20" && (
+                    <>
+                      <label className="col-span-2 flex flex-col gap-1 text-xs">
+                        <span style={{ color: "var(--text-secondary)" }}>Header Protection Key</span>
+                        <input
+                          type="text"
+                          className="pf-input font-mono-num text-[11px]"
+                          value={settings.amnezia.header_protection_key ?? ""}
+                          onChange={(e) =>
+                            updateAmnezia({ header_protection_key: e.target.value || null })
+                          }
+                        />
+                      </label>
+                      <div className="col-span-2">
+                        {toggle(
+                          isFa ? "Random Trailers (AWG 2.0)" : "Random Trailers (AWG 2.0)",
+                          settings.amnezia.random_trailers,
+                          (v) => updateAmnezia({ random_trailers: v }),
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </>
@@ -1172,7 +1194,7 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
           {running ? (
             <button
               type="button"
-              onClick={() => void cancelScan()}
+              onClick={() => void cancelScan(WARP_PLUGIN_ID)}
               className="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-white cursor-pointer"
               style={{ background: "var(--danger)" }}
             >

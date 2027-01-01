@@ -2221,6 +2221,7 @@ dependencies = [
  "nf-export",
  "nf-scanner",
  "nf-targets",
+ "serde_json",
  "tokio",
  "tokio-util",
 ]

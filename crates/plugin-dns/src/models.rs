@@ -54,6 +54,38 @@ pub enum DnsTransport {
     All,
 }
 
+/// Optional Stage 4 real-tunnel E2E verification client engine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsE2eEngine {
+    #[default]
+    Off,
+    Vaydns,
+    DnsttCompat,
+    MasterDns,
+    Custom,
+}
+
+fn default_e2e_top_n() -> usize {
+    8
+}
+
+fn default_e2e_concurrency() -> usize {
+    3
+}
+
+fn default_e2e_timeout_secs() -> u64 {
+    12
+}
+
+fn default_e2e_test_url() -> String {
+    "https://cp.cloudflare.com/generate_204".to_string()
+}
+
+fn default_e2e_encrypt() -> String {
+    "chacha20".to_string()
+}
+
 fn default_doh_path() -> String {
     "/dns-query".to_string()
 }
@@ -94,6 +126,26 @@ pub struct DnsSettings {
     pub allow_insecure_tls: bool,
     #[serde(default = "default_dnscrypt_provider")]
     pub dnscrypt_provider: String,
+    #[serde(default)]
+    pub e2e_enabled: bool,
+    #[serde(default)]
+    pub e2e_engine: DnsE2eEngine,
+    #[serde(default)]
+    pub e2e_pubkey: String,
+    #[serde(default = "default_e2e_top_n")]
+    pub e2e_top_n: usize,
+    #[serde(default = "default_e2e_concurrency")]
+    pub e2e_concurrency: usize,
+    #[serde(default = "default_e2e_timeout_secs")]
+    pub e2e_timeout_secs: u64,
+    #[serde(default = "default_e2e_test_url")]
+    pub e2e_test_url: String,
+    #[serde(default)]
+    pub e2e_custom_bin: String,
+    #[serde(default)]
+    pub e2e_custom_args: String,
+    #[serde(default = "default_e2e_encrypt")]
+    pub e2e_encrypt_method: String,
 }
 
 impl Default for DnsSettings {
@@ -121,6 +173,16 @@ impl Default for DnsSettings {
             dot_sni: String::new(),
             allow_insecure_tls: false,
             dnscrypt_provider: default_dnscrypt_provider(),
+            e2e_enabled: false,
+            e2e_engine: DnsE2eEngine::Off,
+            e2e_pubkey: String::new(),
+            e2e_top_n: default_e2e_top_n(),
+            e2e_concurrency: default_e2e_concurrency(),
+            e2e_timeout_secs: default_e2e_timeout_secs(),
+            e2e_test_url: default_e2e_test_url(),
+            e2e_custom_bin: String::new(),
+            e2e_custom_args: String::new(),
+            e2e_encrypt_method: default_e2e_encrypt(),
         }
     }
 }

@@ -41,6 +41,8 @@ import { RangesManagerView } from "./components/RangesManagerView";
 import { PluginView } from "./components/PluginView";
 import { WarpView } from "./components/WarpView";
 import { DEFAULT_WARP_SETTINGS, WARP_PLUGIN_ID } from "./warpApi";
+import { DnsView } from "./components/DnsView";
+import { DEFAULT_DNS_SETTINGS, DNS_PLUGIN_ID } from "./dnsApi";
 import { applyCdnProfile, CDN_PROFILES, saveActiveCdn } from "./cdnProfiles";
 import { ResultsTable } from "./components/ResultsTable";
 import { loadPluginSettings, resetPluginSettings, savePluginSettings } from "./pluginStorage";
@@ -145,6 +147,7 @@ export function App() {
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [warpReloadToken, setWarpReloadToken] = useState(0);
+  const [dnsReloadToken, setDnsReloadToken] = useState(0);
   const [appVersion, setAppVersion] = useState<string>("1.5.0");
   const activeScanIdRef = useRef<number | null>(null);
   const maxKeptRef = useRef(settings.max_kept_results);
@@ -706,7 +709,8 @@ export function App() {
               .filter(
                 (p) =>
                   p.manifest.id !== CLOUDFLARE_PLUGIN_ID &&
-                  p.manifest.id !== WARP_PLUGIN_ID,
+                  p.manifest.id !== WARP_PLUGIN_ID &&
+                  p.manifest.id !== DNS_PLUGIN_ID,
               )
               .map((p) => ({
                 id: `plugin:${p.manifest.id}`,
@@ -728,6 +732,16 @@ export function App() {
                 });
                 setWarpReloadToken((n) => n + 1);
                 setSection("warp");
+                return;
+              }
+              if (target === "dns") {
+                const current = loadPluginSettings(DNS_PLUGIN_ID, DEFAULT_DNS_SETTINGS);
+                savePluginSettings(DNS_PLUGIN_ID, {
+                  ...current,
+                  custom_targets: ds.cidrs.join("\n"),
+                });
+                setDnsReloadToken((n) => n + 1);
+                setSection("dns");
                 return;
               }
               if (target.startsWith("plugin:")) {
@@ -752,6 +766,9 @@ export function App() {
         {/* Keep WarpView mounted so active scans and Stop button survive tab switches. */}
         <div className={section === "warp" ? "flex min-h-0 flex-1 overflow-hidden" : "hidden"}>
           <WarpView lang={lang} reloadToken={warpReloadToken} />
+        </div>
+        <div className={section === "dns" ? "flex min-h-0 flex-1 overflow-hidden" : "hidden"}>
+          <DnsView lang={lang} reloadToken={dnsReloadToken} />
         </div>
 
         {section.startsWith("plugin:") && (() => {

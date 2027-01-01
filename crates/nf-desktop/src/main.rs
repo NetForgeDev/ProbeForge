@@ -498,6 +498,22 @@ fn warp_default_settings() -> plugin_warp::models::WarpSettings {
 }
 
 #[tauri::command]
+fn dns_default_settings() -> plugin_dns::DnsSettings {
+    plugin_dns::DnsSettings::default()
+}
+
+#[tauri::command]
+async fn dns_test_resolver(
+    target: String,
+    settings: plugin_dns::DnsSettings,
+) -> Result<Option<ScanResult>, String> {
+    let cancel = CancellationToken::new();
+    plugin_dns::test_single_resolver(&target, &settings, cancel)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_default_settings() -> ScanSettings {
     ScanSettings::default()
 }
@@ -673,6 +689,8 @@ fn main() {
             warp_register_account,
             warp_generate_awg,
             warp_default_settings,
+            dns_default_settings,
+            dns_test_resolver,
             warp_register_masque,
             warp_test_endpoint,
             warp_import_config,

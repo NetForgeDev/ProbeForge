@@ -106,6 +106,28 @@ pub async fn fetch_cdn_ranges(provider: &str) -> Result<Vec<String>, String> {
             out.extend(list.regional);
             Ok(out)
         }
+        "ir-resolvers" => {
+            let text = client
+                .get("https://raw.githubusercontent.com/net2share/ir-resolvers/main/resolvers.txt")
+                .send()
+                .await
+                .map_err(|e| format!("ir-resolvers fetch failed: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("ir-resolvers HTTP error: {e}"))?
+                .text()
+                .await
+                .map_err(|e| format!("failed reading ir-resolvers list: {e}"))?;
+            let out: Vec<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(ToOwned::to_owned)
+                .collect();
+            if out.is_empty() {
+                return Err("ir-resolvers returned an empty list".to_string());
+            }
+            Ok(out)
+        }
         "akamai" => {
             let mut out = Vec::new();
             for url in [

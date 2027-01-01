@@ -9,7 +9,7 @@ export type ScanPreset =
 export type ExportFormat = "txt" | "csv" | "json" | "share_uri";
 export type Lang = "en" | "fa";
 export type Theme = "dark" | "midnight" | "emerald" | "nord" | "light" | "paper";
-export type AppSection = "edge" | "ranges" | "warp" | "cores" | "history" | "settings";
+export type AppSection = "edge" | "warp" | "dns" | "ranges" | "cores" | "history" | "settings";
 
 export const APP_THEMES: { id: Theme; label: string; swatch: string; isLight: boolean }[] = [
   { id: "dark", label: "Linear Dark", swatch: "#5e6ad2", isLight: false },

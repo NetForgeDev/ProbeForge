@@ -143,6 +143,7 @@ jobs:
           update("gcore", lambda: (lambda j: j.get("addresses", []) + j.get("addresses_v6", []))(json.loads(get_text("https://api.gcore.com/cdn/public-ip-list"))))
           update("cloudfront", lambda: (lambda j: j.get("CLOUDFRONT_GLOBAL_IP_LIST", []) + j.get("CLOUDFRONT_REGIONAL_EDGE_IP_LIST", []))(json.loads(get_text("https://d7uri8nf7uskq.cloudfront.net/tools/list-cloudfront-ips"))))
           update("akamai", lambda: get_text("https://techdocs.akamai.com/property-manager/pdfs/akamai_ipv4_CIDRs.txt").splitlines() + get_text("https://techdocs.akamai.com/property-manager/pdfs/akamai_ipv6_CIDRs.txt").splitlines())
+          update("ir-resolvers", lambda: get_text("https://raw.githubusercontent.com/net2share/ir-resolvers/main/resolvers.txt").splitlines())
 
           data["updated_at"] = int(time.time())
           path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

@@ -2771,6 +2771,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "nf-core",
+ "nf-engines",
  "nf-probes",
  "nf-targets",
  "rand 0.8.8",

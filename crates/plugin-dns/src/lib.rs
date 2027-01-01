@@ -1,6 +1,7 @@
 //! Advanced pure-Rust DNS tunnel & resolver scanner implementing [`nf_core::ScannerPlugin`].
 
 pub mod codec;
+pub mod e2e;
 pub mod exporters;
 pub mod models;
 pub mod probe;
@@ -23,10 +24,44 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tokio::task::JoinSet;
 
-use crate::models::{DnsSettings, DEFAULT_PUBLIC_RESOLVERS};
+use crate::models::DEFAULT_PUBLIC_RESOLVERS;
 use crate::probe::{detect_transparent_intercept, probe_resolver};
 
-pub use models::{DnsTransport, DNS_PLUGIN_ID};
+pub use models::{DnsE2eEngine, DnsSettings, DnsTransport, DNS_PLUGIN_ID};
+
+/// Probes one resolver directly for the live single-IP diagnostic tester.
+pub async fn test_single_resolver(
+    raw_target: &str,
+    settings: &DnsSettings,
+    cancel: tokio_util::sync::CancellationToken,
+) -> CoreResult<Option<ScanResult>> {
+    let trimmed = raw_target.trim();
+    let (ip_str, explicit_port) = if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((h, tail)) = rest.split_once(']') else {
+            return Err(CoreError::InvalidTarget(format!(
+                "invalid IPv6 target: '{trimmed}'"
+            )));
+        };
+        let p = tail.strip_prefix(':').and_then(|v| v.parse::<u16>().ok());
+        (h, p)
+    } else if let Some((h, p)) = trimmed.rsplit_once(':') {
+        if let Ok(parsed) = p.parse::<u16>() {
+            (h, Some(parsed))
+        } else {
+            (trimmed, None)
+        }
+    } else {
+        (trimmed, None)
+    };
+    let ip: IpAddr = ip_str
+        .parse()
+        .map_err(|_| CoreError::InvalidTarget(format!("invalid IP address: '{ip_str}'")))?;
+    let mut cfg = settings.clone();
+    if let Some(p) = explicit_port {
+        cfg.port = p;
+    }
+    probe_resolver(ip, &cfg, &cancel).await
+}
 
 const EVENT_FLUSH_INTERVAL: Duration = Duration::from_millis(120);
 
@@ -756,6 +791,14 @@ impl ScannerPlugin for DnsPlugin {
             phase: ScanPhase::Scoring,
         })
         .await;
+        if settings.e2e_enabled && settings.e2e_engine != DnsE2eEngine::Off && !passed.is_empty() {
+            e2e::run_e2e_verification(&mut passed, &settings, &host).await;
+            passed.sort_by(|a, b| {
+                b.verified_by_core
+                    .cmp(&a.verified_by_core)
+                    .then_with(|| b.score.total_cmp(&a.score))
+            });
+        }
         host.emit(ScanEvent::ResultsReplaced {
             results: passed.clone(),
         })
@@ -786,6 +829,15 @@ impl ScannerPlugin for DnsPlugin {
             _ => return Ok(None),
         };
         Ok(Some(out))
+    }
+
+    fn sanitize_settings_for_history(&self, settings: &Value) -> Value {
+        let mut copy = settings.clone();
+        if let Some(obj) = copy.as_object_mut() {
+            obj.remove("e2e_pubkey");
+            obj.remove("e2e_custom_args");
+        }
+        copy
     }
 }
 

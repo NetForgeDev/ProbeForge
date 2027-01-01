@@ -37,9 +37,10 @@ const PLUGIN_ICONS: Record<string, typeof Globe> = {
   search: Search,
 };
 
-const PLUGIN_ITEMS: { id: AppSection; labelKey: TranslationKey; Icon: typeof Globe }[] = [
-  { id: "edge", labelKey: "navEdge", Icon: Globe },
-  { id: "warp", labelKey: "navWarp", Icon: Zap },
+const PLUGIN_ITEMS: { id: AppSection; label: Record<Lang, string>; Icon: typeof Globe }[] = [
+  { id: "edge", label: { en: "Edge / CDN", fa: "Edge / CDN" }, Icon: Globe },
+  { id: "warp", label: { en: "WARP", fa: "WARP" }, Icon: Zap },
+  { id: "dns", label: { en: "DNS Tunnel", fa: "اسکنر DNS" }, Icon: Server },
 ];
 
 const SYSTEM_ITEMS: { id: AppSection; labelKey: TranslationKey; Icon: typeof Globe }[] = [
@@ -52,7 +53,10 @@ const SYSTEM_ITEMS: { id: AppSection; labelKey: TranslationKey; Icon: typeof Glo
 export function AppRail({ lang, active, plugins = [], onSelect }: AppRailProps) {
   // Built-in tabs already represent `cloudflare-edge` and the upcoming `warp` workspace.
   const extraPlugins = plugins.filter(
-    (p) => p.manifest.id !== "cloudflare-edge" && p.manifest.id !== "warp-masque",
+    (p) =>
+      p.manifest.id !== "cloudflare-edge" &&
+      p.manifest.id !== "warp-masque" &&
+      p.manifest.id !== "dns-tunnel",
   );
   const renderBtn = (
     key: string,
@@ -84,8 +88,8 @@ export function AppRail({ lang, active, plugins = [], onSelect }: AppRailProps) 
       style={{ background: "var(--bg-panel)", borderColor: "var(--border-subtle)" }}
       aria-label="Modules"
     >
-      {PLUGIN_ITEMS.map(({ id, labelKey, Icon }) =>
-        renderBtn(id, t(lang, labelKey), Icon, active === id, () => onSelect(id)),
+      {PLUGIN_ITEMS.map(({ id, label, Icon }) =>
+        renderBtn(id, label[lang], Icon, active === id, () => onSelect(id)),
       )}
       {extraPlugins.map((plugin) => {
         const route = `plugin:${plugin.manifest.id}`;

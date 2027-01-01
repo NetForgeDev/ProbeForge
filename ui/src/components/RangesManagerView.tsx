@@ -36,7 +36,9 @@ interface RangesManagerViewProps {
 }
 
 function defaultTargetForDataset(id: string): string {
-  return id === "warp" || id === "masque" ? "warp" : "edge";
+  if (id === "warp" || id === "masque") return "warp";
+  if (id === "ir-resolvers" || id === "dns-public") return "dns";
+  return "edge";
 }
 
 function slugify(raw: string): string {
@@ -68,6 +70,7 @@ export function RangesManagerView({
   const targetOptions: RangeTargetOption[] = [
     { id: "edge", label: "Edge / CDN" },
     { id: "warp", label: "WARP / MASQUE" },
+    { id: "dns", label: "DNS Tunnel" },
     ...extraTargets,
   ];
   const isFa = lang === "fa";

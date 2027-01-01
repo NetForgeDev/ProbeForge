@@ -20,6 +20,8 @@ const BUILTIN_PROVIDERS: &[(&str, &str)] = &[
     ("akamai", "Akamai"),
     ("warp", "Cloudflare WARP"),
     ("masque", "WARP MASQUE"),
+    ("dns-public", "DNS Public"),
+    ("ir-resolvers", "Iran DNS (ir-resolvers)"),
 ];
 
 #[derive(Debug, Deserialize)]
@@ -204,9 +206,9 @@ pub async fn update_builtin_dataset(
     let Some(&(_, display_name)) = BUILTIN_PROVIDERS.iter().find(|&&(b, _)| b == slug) else {
         return Err(format!("'{provider}' is not a built-in CDN provider"));
     };
-    if matches!(slug.as_str(), "warp" | "masque") {
+    if matches!(slug.as_str(), "warp" | "masque" | "dns-public") {
         return Err(
-            "WARP/MASQUE ranges ship as bundled offline snapshots (edit locally or create a custom HTTPS list)."
+            "This dataset ships as a bundled offline snapshot (edit locally or create a custom HTTPS list)."
                 .to_string(),
         );
     }

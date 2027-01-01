@@ -32,8 +32,11 @@ pub fn import_dns_config(raw: &str, current: &DnsSettings) -> CoreResult<DnsImpo
         return import_masterdns_uri(trimmed, current);
     }
     if lower.starts_with("slipnet://")
+        || lower.starts_with("dnst://")
         || lower.starts_with("dnstt://")
         || lower.starts_with("vaydns://")
+        || lower.starts_with("noizdns://")
+        || lower.starts_with("slipstream://")
     {
         return import_uri_config(trimmed, current);
     }
@@ -92,6 +95,32 @@ fn decode_b64_text(raw: &str) -> Option<String> {
 }
 
 /// Strips any `:port` suffix from an `ip:port` or `[ipv6]:port` string so `CidrIpSource` parses it.
+fn percent_decode(input: &str) -> String {
+    let hex_val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn extract_resolver_ip(raw: &str) -> Option<String> {
     let s = raw.trim();
     if s.is_empty() {
@@ -374,24 +403,51 @@ fn import_uri_config(raw: &str, current: &DnsSettings) -> CoreResult<DnsImportSu
 
     let mut next = current.clone();
     next.e2e_enabled = true;
+    next.e2e_custom_bin.clear();
+    next.e2e_custom_args.clear();
     next.e2e_raw_config = raw.to_string();
     let mut resolvers = Vec::new();
 
-    let clean_auth = authority.trim();
-    if !clean_auth.is_empty() && clean_auth.parse::<std::net::IpAddr>().is_ok() {
-        resolvers.push(clean_auth.to_string());
-    } else if !clean_auth.is_empty() && clean_auth.contains('.') && !clean_auth.contains('=') {
-        next.tunnel_domain = clean_auth.to_string();
+    let (host_part, path_part) = match authority.trim().split_once('/') {
+        Some((h, p)) => (h.trim(), p.trim()),
+        None => (authority.trim(), ""),
+    };
+    if !host_part.is_empty() && host_part.parse::<std::net::IpAddr>().is_ok() {
+        resolvers.push(host_part.to_string());
+    } else if !host_part.is_empty() && host_part.contains('.') && !host_part.contains('=') {
+        next.tunnel_domain = host_part.to_string();
+    }
+
+    for seg in path_part
+        .split('/')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        match seg.as_str() {
+            "vaydns" => next.e2e_engine = DnsE2eEngine::Vaydns,
+            "dnstt" | "dnst" | "noizdns" => next.e2e_engine = DnsE2eEngine::DnsttCompat,
+            "masterdns" => next.e2e_engine = DnsE2eEngine::MasterDns,
+            "slipstream" | "soar" => next.e2e_engine = DnsE2eEngine::Custom,
+            "socks" | "socks5" => next.e2e_local_proto = DnsLocalProto::Socks5,
+            "ssh" => next.e2e_local_proto = DnsLocalProto::SshBanner,
+            "http" | "http_proxy" => next.e2e_local_proto = DnsLocalProto::HttpProxy,
+            _ => {}
+        }
     }
 
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let val = v.trim();
+        let val = percent_decode(v.trim());
         match k.trim().to_ascii_lowercase().as_str() {
-            "domain" | "zone" | "host" => next.tunnel_domain = val.to_string(),
-            "pubkey" | "key" | "pk" => next.e2e_pubkey = val.to_string(),
-            "user" | "username" => next.e2e_socks_user = val.to_string(),
-            "pass" | "password" => next.e2e_socks_pass = val.to_string(),
+            "domain" | "zone" | "host" => next.tunnel_domain = val,
+            "pubkey" | "key" | "pk" => next.e2e_pubkey = val,
+            "user" | "username" => next.e2e_socks_user = val,
+            "pass" | "password" => next.e2e_socks_pass = val,
+            "dnstt-compat" | "dnstt_compat" => {
+                if val.eq_ignore_ascii_case("true") || val == "1" {
+                    next.e2e_engine = DnsE2eEngine::DnsttCompat;
+                }
+            }
             "resolver" | "dns" | "ip" => {
                 for item in val.split(',').filter_map(extract_resolver_ip) {
                     resolvers.push(item);
@@ -399,7 +455,7 @@ fn import_uri_config(raw: &str, current: &DnsSettings) -> CoreResult<DnsImportSu
             }
             "mode" | "engine" | "type" => {
                 next.e2e_engine = match val.to_ascii_lowercase().as_str() {
-                    "dnstt" | "noizdns" => DnsE2eEngine::DnsttCompat,
+                    "dnstt" | "dnst" | "noizdns" => DnsE2eEngine::DnsttCompat,
                     "masterdns" => DnsE2eEngine::MasterDns,
                     "slipstream" | "soar" => DnsE2eEngine::Custom,
                     _ => DnsE2eEngine::Vaydns,
@@ -510,8 +566,9 @@ fn import_cli_command(raw: &str, current: &DnsSettings) -> CoreResult<DnsImportS
         }
     }
 
-    if next.e2e_engine == DnsE2eEngine::Custom && tokens[0].ends_with(".exe")
-        || tokens[0].contains('/')
+    if next.e2e_engine == DnsE2eEngine::Custom
+        && !tokens[0].contains("://")
+        && (tokens[0].ends_with(".exe") || tokens[0].contains('/'))
     {
         next.e2e_custom_bin = tokens[0].clone();
     }
@@ -586,6 +643,21 @@ RESOLVERS = [
         assert_eq!(res.resolvers_imported, 2);
         assert!(res.settings.custom_targets.contains("8.8.8.8"));
         assert!(!res.settings.custom_targets.contains(":53"));
+        Ok(())
+    }
+
+    #[test]
+    fn imports_dnst_vaydns_socks_uri_with_percent_encoded_user() -> CoreResult<()> {
+        let uri = "dnst://v.openaccessnode.com/vaydns/socks?pubkey=6d18ed4a&dnstt-compat=true&user=tg-167%40e878&password=pass123#Test";
+        let res = import_dns_config(uri, &DnsSettings::default())?;
+        assert_eq!(res.detected_format, "dns_uri");
+        assert_eq!(res.settings.e2e_engine, DnsE2eEngine::DnsttCompat);
+        assert_eq!(res.settings.e2e_local_proto, DnsLocalProto::Socks5);
+        assert_eq!(res.settings.tunnel_domain, "v.openaccessnode.com");
+        assert_eq!(res.settings.e2e_pubkey, "6d18ed4a");
+        assert_eq!(res.settings.e2e_socks_user, "tg-167@e878");
+        assert_eq!(res.settings.e2e_socks_pass, "pass123");
+        assert!(res.settings.e2e_custom_bin.is_empty());
         Ok(())
     }
 }

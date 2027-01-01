@@ -296,14 +296,17 @@ pub async fn download_app_update(
         .await
         .map_err(|e| format!("failed saving installer: {e}"))?;
 
-    let mut verified = false;
-    if let Some(expected) = expected_sha256.filter(|s| !s.trim().is_empty()) {
+    let verified = if let Some(expected) = expected_sha256.filter(|s| !s.trim().is_empty()) {
         if let Err(err) = verify_sha256(&dest_path, expected).await {
             let _ = tokio::fs::remove_file(&dest_path).await;
             return Err(err.to_string());
         }
-        verified = true;
-    }
+        true
+    } else {
+        false
+    };
+    #[cfg(not(target_os = "windows"))]
+    let _ = verified;
 
     let path_str = dest_path.to_string_lossy().into_owned();
     #[cfg(target_os = "windows")]

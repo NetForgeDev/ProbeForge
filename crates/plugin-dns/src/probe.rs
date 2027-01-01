@@ -766,6 +766,9 @@ pub async fn probe_resolver(
             }
         }
     }
+    if report.max_qname >= dpi_len {
+        report.dpi_ok = true;
+    }
 
     if settings.check_edns_ladder {
         for &size in EDNS_SIZE_LADDER {

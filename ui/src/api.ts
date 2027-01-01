@@ -220,6 +220,10 @@ export async function checkAppUpdate(includePrereleases = false): Promise<AppUpd
   return invoke<AppUpdateInfo>("check_app_update", { includePrereleases });
 }
 
+export async function getAppVersion(): Promise<string> {
+  return invoke<string>("get_app_version");
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   await invoke("open_external_url", { url });
 }

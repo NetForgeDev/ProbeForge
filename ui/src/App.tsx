@@ -1,37 +1,30 @@
 import {
   Activity,
   AlertTriangle,
-  Download,
   ArrowUpCircle,
-  ExternalLink,
   CheckCircle2,
+  Download,
   Info,
-  RefreshCw,
   Languages,
   Moon,
   Play,
   Square,
   Sun,
   X,
-
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { getVersion } from "@tauri-apps/api/app";
 import {
   cancelScan,
+  checkAppUpdate,
   downloadXrayCore,
+  getAppVersion,
   getDefaultSettings,
   getInstalledCore,
   listPlugins,
   onScanEvent,
   startScan,
-  type PluginDescriptor,
-} from "./api";
-import {
-  checkAppUpdate,
-  downloadAppUpdate,
-  openExternalUrl,
   type AppUpdateInfo,
+  type PluginDescriptor,
 } from "./api";
 import { ExportModal } from "./components/ExportModal";
 import { AppRail } from "./components/AppRail";
@@ -45,6 +38,7 @@ import { DnsView } from "./components/DnsView";
 import { DEFAULT_DNS_SETTINGS, DNS_PLUGIN_ID } from "./dnsApi";
 import { applyCdnProfile, CDN_PROFILES, saveActiveCdn } from "./cdnProfiles";
 import { ResultsTable } from "./components/ResultsTable";
+import { SettingsView } from "./components/SettingsView";
 import { loadPluginSettings, resetPluginSettings, savePluginSettings } from "./pluginStorage";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { isRtl, phaseLabel, t } from "./i18n";
@@ -136,9 +130,6 @@ export function App() {
     () => localStorage.getItem("pf_include_prereleases") === "true",
   );
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
   const [settings, setSettings] = useState<ScanSettings>(loadSavedSettings);
   const [phase, setPhase] = useState<ScanPhase>("idle");
   const [progress, setProgress] = useState<ScanProgress>(INITIAL_PROGRESS);
@@ -216,7 +207,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    getVersion()
+    getAppVersion()
       .then((v) => setAppVersion(v))
       .catch(() => {});
   }, []);
@@ -785,274 +776,24 @@ export function App() {
         })()}
 
         {section === "settings" && (
-          <main className="pf-scroll flex flex-1 flex-col gap-5 overflow-y-auto p-6">
-            <div className="flex flex-col gap-1">
-              <h1 className="text-base font-semibold">{t(lang, "settingsTitle")}</h1>
-              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                {t(lang, "settingsDesc")}
-              </p>
-            </div>
-            <div className="grid w-full max-w-5xl grid-cols-1 gap-4 lg:grid-cols-2">
-              <section
-                className="flex flex-col gap-3 rounded-2xl p-4"
-                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
-              >
-                <span className="text-xs font-semibold">{t(lang, "languageLabel")}</span>
-                <div className="flex gap-1.5">
-                  {(["en", "fa"] as Lang[]).map((code) => (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => setLang(code)}
-                      className="flex-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-                      style={{
-                        background: lang === code ? "var(--accent)" : "var(--bg-elevated)",
-                        color: lang === code ? "#fff" : "var(--text-secondary)",
-                      }}
-                    >
-                      {code === "en" ? "English (LTR)" : "فارسی (RTL)"}
-                    </button>
-                  ))}
-                </div>
-              </section>
-              <section
-                className="flex flex-col gap-3 rounded-2xl p-4"
-                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
-              >
-                <span className="text-xs font-semibold">{t(lang, "themeLabel")}</span>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {APP_THEMES.map((item) => {
-                    const active = theme === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setTheme(item.id)}
-                        className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer transition"
-                        style={{
-                          background: active ? "var(--accent-soft)" : "var(--bg-elevated)",
-                          color: active ? "var(--text-primary)" : "var(--text-secondary)",
-                          border: `1px solid ${active ? "var(--accent)" : "var(--border-subtle)"}`,
-                        }}
-                      >
-                        <span
-                          className="h-3 w-3 shrink-0 rounded-full"
-                          style={{ background: item.swatch }}
-                        />
-                        <span className="truncate">{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              <section
-                className="flex flex-col gap-3 rounded-2xl p-4"
-                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">
-                    {lang === "fa" ? "بروزرسانی برنامه" : "Application Updates"}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={checkingUpdate}
-                    onClick={async () => {
-                      setCheckingUpdate(true);
-                      setUpdateStatus(null);
-                      try {
-                        const info = await checkAppUpdate(includePrereleases);
-                        setUpdateInfo(info);
-                        setUpdateStatus(
-                          info.has_update
-                            ? lang === "fa"
-                              ? `نسخه جدید v${info.latest_version} در دسترس است.`
-                              : `New version v${info.latest_version} is available.`
-                            : lang === "fa"
-                              ? "شما آخرین نسخه را دارید."
-                              : "You are on the latest version.",
-                        );
-                      } catch (err: unknown) {
-                        setUpdateStatus(String(err));
-                      } finally {
-                        setCheckingUpdate(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
-                    style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
-                    <span>{lang === "fa" ? "بررسی آپدیت" : "Check for Updates"}</span>
-                  </button>
-                </div>
-
-                <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
-                  <span style={{ color: "var(--text-secondary)" }}>
-                    {lang === "fa"
-                      ? "بررسی خودکار آپدیت هنگام شروع برنامه"
-                      : "Automatically check for updates on startup"}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={autoCheckUpdates}
-                    onChange={(e) => setAutoCheckUpdates(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[var(--accent)]"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
-                  <span style={{ color: "var(--text-secondary)" }}>
-                    {lang === "fa"
-                      ? "دریافت نسخه‌های آزمایشی (Pre-release / RC)"
-                      : "Include pre-release updates (alpha / beta / rc)"}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={includePrereleases}
-                    onChange={(e) => setIncludePrereleases(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[var(--accent)]"
-                  />
-                </label>
-
-                {updateStatus && (
-                  <p className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    {updateStatus}
-                  </p>
-                )}
-
-                {updateInfo?.has_update && (
-                  <div
-                    className="flex flex-col gap-2 rounded-xl p-3"
-                    style={{ background: "var(--success-soft)", color: "var(--text-primary)" }}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold" style={{ color: "var(--success)" }}>
-                        ProbeForge v{updateInfo.latest_version}
-                      </span>
-                      {updateInfo.is_prerelease && (
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                          style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
-                        >
-                          Pre-release
-                        </span>
-                      )}
-                    </div>
-                    {updateInfo.notes && (
-                      <pre className="pf-scroll max-h-28 overflow-auto whitespace-pre-wrap font-mono-num text-[11px] opacity-90">
-                        {updateInfo.notes}
-                      </pre>
-                    )}
-                    <div className="flex flex-wrap gap-2">
-                      {updateInfo.download_url && updateInfo.asset_name && (
-                        <button
-                          type="button"
-                          disabled={downloadingUpdate}
-                          onClick={async () => {
-                            if (!updateInfo.download_url || !updateInfo.asset_name) return;
-                            setDownloadingUpdate(true);
-                            try {
-                              const saved = await downloadAppUpdate(
-                                updateInfo.download_url,
-                                updateInfo.asset_name,
-                                updateInfo.sha256,
-                              );
-                              setUpdateStatus(`Downloaded: ${saved}`);
-                            } catch (err: unknown) {
-                              setUpdateStatus(String(err));
-                            } finally {
-                              setDownloadingUpdate(false);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white cursor-pointer disabled:opacity-60"
-                          style={{ background: "var(--success)" }}
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>
-                            {downloadingUpdate
-                              ? lang === "fa"
-                                ? "در حال دانلود..."
-                                : "Downloading..."
-                              : lang === "fa"
-                                ? "دانلود و نصب"
-                                : "Download & Install"}
-                          </span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void openExternalUrl(updateInfo.release_url)}
-                        className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-                        style={{ background: "var(--bg-panel)", color: "var(--text-primary)" }}
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        <span>{lang === "fa" ? "صفحه Release" : "Release Page"}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </section>
-
-              <section
-                className="flex flex-col gap-3 rounded-2xl p-4"
-                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">
-                    {lang === "fa" ? "درباره برنامه" : "About ProbeForge"}
-                  </span>
-                  <span
-                    className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-                    style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-                  >
-                    v{appVersion}
-                  </span>
-                </div>
-                <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                  {lang === "fa"
-                    ? "پلتفرم ماژولار اسکن دقیق شبکه و آی‌پی تمیز (IPv4/IPv6) ساخته‌شده با Rust، Tauri v2 و React."
-                    : "Modular precision network & edge IP scanner (IPv4/IPv6) built with Rust, Tauri v2, and React."}
-                </p>
-                <div className="flex flex-wrap gap-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  <span className="rounded-md px-2 py-0.5" style={{ background: "var(--bg-elevated)" }}>
-                    License: GPL-3.0-or-later
-                  </span>
-                  <span className="rounded-md px-2 py-0.5" style={{ background: "var(--bg-elevated)" }}>
-                    Author: NetForgeDev
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void openExternalUrl("https://github.com/NetForgeDev/ProbeForge")}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-                    style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>ProbeForge on GitHub</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void openExternalUrl("https://github.com/NetForgeDev")}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-                    style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>github.com/NetForgeDev</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void openExternalUrl("https://github.com/patterniha/Xray-core")}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-                    style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>patterniha/Xray-core</span>
-                  </button>
-                </div>
-              </section>
-            </div>
-          </main>
+          <SettingsView
+            lang={lang}
+            theme={theme}
+            appVersion={appVersion}
+            autoCheckUpdates={autoCheckUpdates}
+            includePrereleases={includePrereleases}
+            updateInfo={updateInfo}
+            onChangeLang={setLang}
+            onChangeTheme={setTheme}
+            onChangeAutoCheck={setAutoCheckUpdates}
+            onChangeIncludePrereleases={setIncludePrereleases}
+            onUpdateInfo={setUpdateInfo}
+            onResetAllPlugins={() => {
+              handleResetSettings();
+              setWarpReloadToken((n) => n + 1);
+              setDnsReloadToken((n) => n + 1);
+            }}
+          />
         )}
       </div>
 

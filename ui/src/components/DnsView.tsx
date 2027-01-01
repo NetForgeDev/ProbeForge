@@ -10,6 +10,7 @@ import {
   Lock,
   Play,
   RotateCcw,
+  Search,
   Server,
   Shield,
   SlidersHorizontal,
@@ -105,6 +106,9 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
   const [showAllNotices, setShowAllNotices] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>("score");
   const [filterMode, setFilterMode] = useState<string>("");
+  const [expandedRow, setExpandedRow] = useState<string | null>(null);
+  const [engineFilter, setEngineFilter] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [testTarget, setTestTarget] = useState("1.1.1.1");
   const [testingSingle, setTestingSingle] = useState(false);
   const [singleResult, setSingleResult] = useState<string | null>(null);
@@ -189,11 +193,18 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
   const update = (patch: Partial<DnsSettings>) => setSettings((s) => ({ ...s, ...patch }));
 
   const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     const base = results.filter((r) => {
-      if (!filterMode) return true;
-      if (filterMode === "6/6") return r.metrics.edge?.extra?.checks === "6/6";
-      if (filterMode === "core") return r.verified_by_core;
-      return (r.metrics.edge?.extra?.engines ?? "").toLowerCase().includes(filterMode);
+      if (filterMode === "6/6" && r.metrics.edge?.extra?.checks !== "6/6") return false;
+      if (filterMode === "core" && !r.verified_by_core) return false;
+      if (
+        engineFilter &&
+        !(r.metrics.edge?.extra?.engines ?? "").toLowerCase().includes(engineFilter)
+      ) {
+        return false;
+      }
+      if (q && !r.candidate.ip.toLowerCase().includes(q)) return false;
+      return true;
     });
     return [...base].sort((a, b) => {
       if (sortKey === "rtt") {
@@ -217,7 +228,7 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
       }
       return b.score - a.score;
     });
-  }, [filterMode, results, sortKey]);
+  }, [engineFilter, filterMode, results, searchQuery, sortKey]);
 
   const customCount = useMemo(
     () =>
@@ -226,6 +237,22 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
         .map((s) => s.trim())
         .filter((s) => s && !s.startsWith("#")).length,
     [settings.custom_targets],
+  );
+
+  const showThroughputCols = useMemo(
+    () =>
+      settings.e2e_throughput_test ||
+      results.some(
+        (r) => r.metrics.core_download_mbps != null || r.metrics.core_upload_mbps != null,
+      ),
+    [results, settings.e2e_throughput_test],
+  );
+
+  const showCoreCol = useMemo(
+    () =>
+      settings.e2e_enabled ||
+      results.some((r) => r.verified_by_core || Boolean(r.failure_reason)),
+    [results, settings.e2e_enabled],
   );
 
   const handleStart = async () => {
@@ -725,6 +752,36 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
                 </p>
               </section>
 
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold">
+                  {isFa ? "تنظیمات هسته و کانفیگ واقعی" : "Tunnel Core & Real Config"}
+                </span>
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={() =>
+                    update({
+                      e2e_enabled: false,
+                      e2e_engine: "off",
+                      e2e_pubkey: "",
+                      e2e_custom_bin: "",
+                      e2e_custom_args: "",
+                      e2e_socks_user: "",
+                      e2e_socks_pass: "",
+                      e2e_chain_xray_uri: "",
+                      e2e_raw_config: "",
+                      e2e_local_proto: "auto",
+                      e2e_throughput_test: false,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] cursor-pointer disabled:opacity-40"
+                  style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  <span>{isFa ? "پاک کردن Core" : "Clear Core"}</span>
+                </button>
+              </div>
+
               <div className="flex flex-col gap-1.5">
                 <div className="flex gap-1.5">
                   <button
@@ -1101,7 +1158,7 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
 
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <div
-          className="grid grid-cols-5 gap-3 border-b px-5 py-3"
+          className="grid grid-cols-2 gap-2.5 border-b px-4 py-2.5 sm:grid-cols-3 lg:grid-cols-5"
           style={{ borderColor: "var(--border-subtle)" }}
         >
           {[
@@ -1173,70 +1230,103 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5" style={{ borderColor: "var(--border-subtle)" }}>
-          <div className="flex flex-wrap items-center gap-1">
-            {[
-              ["", isFa ? "همه" : "All"],
-              ["6/6", "6/6"],
-              ["core", "Core OK"],
-              ["masterdns", "MasterDns"],
-              ["vaydns", "VayDNS"],
-              ["dnstt", "DNSTT"],
-              ["slipstream", "Slipstream"],
-              ["soar", "Soar"],
-            ].map(([val, label]) => (
-              <button
-                key={val || "all"}
-                type="button"
-                onClick={() => setFilterMode(val)}
-                className="rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer"
-                style={{
-                  background: filterMode === val ? "var(--accent-soft)" : "var(--bg-elevated)",
-                  color: filterMode === val ? "var(--accent)" : "var(--text-muted)",
-                }}
-              >
-                {label}
-              </button>
-            ))}
+        <div
+          className="flex flex-wrap items-center justify-between gap-2.5 border-b px-5 py-2.5"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-44">
+              <Search
+                className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 start-2.5"
+                style={{ color: "var(--text-muted)" }}
+              />
+              <input
+                type="text"
+                placeholder={isFa ? "فیلتر IP..." : "Filter IP..."}
+                className="pf-input py-1 ps-8 text-[11px]"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+
+            <div
+              className="flex items-center gap-0.5 rounded-lg p-0.5"
+              style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+            >
+              {[
+                ["", isFa ? "همه" : "All"],
+                ["6/6", "6/6"],
+                ["core", "Core OK"],
+              ].map(([val, label]) => (
+                <button
+                  key={val || "all"}
+                  type="button"
+                  onClick={() => setFilterMode(val)}
+                  className="rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer transition"
+                  style={{
+                    background: filterMode === val ? "var(--accent-soft)" : "transparent",
+                    color: filterMode === val ? "var(--accent)" : "var(--text-muted)",
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <select
+              className="pf-input w-auto py-1 text-[11px]"
+              value={engineFilter}
+              onChange={(e) => setEngineFilter(e.target.value)}
+            >
+              <option value="">{isFa ? "همه موتورها" : "All Engines"}</option>
+              <option value="masterdns">MasterDnsVPN</option>
+              <option value="vaydns">VayDNS</option>
+              <option value="dnstt">DNSTT</option>
+              <option value="noizdns">NoizDNS</option>
+              <option value="slipstream">Slipstream</option>
+              <option value="soar">Soar</option>
+            </select>
           </div>
-          <div className="flex flex-wrap items-center gap-1">
+
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={filtered.length === 0 || runningCombo || running}
               onClick={() => void handleComboBenchmark()}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-40"
               style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-              title={isFa ? "بنچمارک هم‌زمان ۵ Resolver برتر (MasterDnsVPN)" : "Benchmark top 5 resolvers together (MasterDnsVPN)"}
+              title={
+                isFa
+                  ? "بنچمارک هم‌زمان ۵ Resolver برتر (MasterDnsVPN)"
+                  : "Benchmark top 5 resolvers together (MasterDnsVPN)"
+              }
             >
-              {runningCombo ? <Loader2 className="h-3 w-3 animate-spin" /> : <Zap className="h-3 w-3" />}
+              {runningCombo ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
               <span>{isFa ? "تست ترکیبی (۵)" : "Combo (Top 5)"}</span>
             </button>
             <button
               type="button"
               disabled={filtered.length === 0}
               onClick={() => void copy(filtered.map((r) => r.candidate.ip).join("\n"), "__dns_bulk__")}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-40"
               style={{
                 background: "var(--bg-elevated)",
                 color: copiedKey === "__dns_bulk__" ? "var(--success)" : "var(--text-secondary)",
               }}
             >
-              {copiedKey === "__dns_bulk__" ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              {copiedKey === "__dns_bulk__" ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               <span>{isFa ? `کپی (${filtered.length})` : `Copy (${filtered.length})`}</span>
             </button>
-            {EXPORT_BUTTONS.map((btn) => (
-              <button
-                key={btn.id}
-                type="button"
-                disabled={filtered.length === 0}
-                onClick={() => void openExport(btn.id, btn.label)}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-40"
-                style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
-              >
-                <Download className="h-3 w-3" />
-                <span>{btn.label}</span>
-              </button>
-            ))}
+            <button
+              type="button"
+              disabled={filtered.length === 0}
+              onClick={() => void openExport("ready_config", "Ready Config")}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40"
+              style={{ background: "var(--accent)" }}
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{t(lang, "exportResults")}</span>
+            </button>
           </div>
         </div>
 
@@ -1257,159 +1347,220 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
             <table className="w-full border-collapse text-xs">
               <thead className="sticky top-0 z-10" style={{ background: "var(--bg-panel)", borderBottom: "1px solid var(--border-subtle)" }}>
                 <tr>
-                  <th className="whitespace-nowrap px-3 py-2 text-start text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>#</th>
-                  <th className="whitespace-nowrap px-3 py-2 text-start text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Resolver</th>
-                  <th className="whitespace-nowrap px-3 py-2 text-end text-[11px]">
+                  <th className="whitespace-nowrap px-2.5 py-2 text-start text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>#</th>
+                  <th className="whitespace-nowrap px-2.5 py-2 text-start text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Resolver</th>
+                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
                     <button type="button" onClick={() => setSortKey("score")} className="cursor-pointer font-medium" style={{ color: sortKey === "score" ? "var(--accent)" : "var(--text-muted)" }}>
                       {t(lang, "colScore")}
                     </button>
                   </th>
-                  <th className="whitespace-nowrap px-3 py-2 text-end text-[11px]">
+                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
                     <button type="button" onClick={() => setSortKey("rtt")} className="cursor-pointer font-medium" style={{ color: sortKey === "rtt" ? "var(--accent)" : "var(--text-muted)" }}>
                       {t(lang, "colRtt")}
                     </button>
                   </th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
+                  <th className="hidden whitespace-nowrap px-2 py-2 text-end text-[11px] xl:table-cell">
                     <button type="button" onClick={() => setSortKey("jitter")} className="cursor-pointer font-medium" style={{ color: sortKey === "jitter" ? "var(--accent)" : "var(--text-muted)" }}>
                       Jitter
                     </button>
                   </th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Loss</th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>DL</th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>UL</th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-center text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Checks</th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-start text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Flags</th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
+                  <th className="hidden whitespace-nowrap px-2 py-2 text-end text-[11px] font-medium xl:table-cell" style={{ color: "var(--text-muted)" }}>Loss</th>
+                  {showThroughputCols && (
+                    <>
+                      <th className="whitespace-nowrap px-2 py-2 text-end text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>DL</th>
+                      <th className="whitespace-nowrap px-2 py-2 text-end text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>UL</th>
+                    </>
+                  )}
+                  <th className="whitespace-nowrap px-2 py-2 text-center text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Checks</th>
+                  <th className="hidden whitespace-nowrap px-2 py-2 text-start text-[11px] font-medium 2xl:table-cell" style={{ color: "var(--text-muted)" }}>Flags</th>
+                  <th className="hidden whitespace-nowrap px-2 py-2 text-end text-[11px] lg:table-cell">
                     <button type="button" onClick={() => setSortKey("edns")} className="cursor-pointer font-medium" style={{ color: sortKey === "edns" ? "var(--accent)" : "var(--text-muted)" }}>
                       EDNS
                     </button>
                   </th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
+                  <th className="hidden whitespace-nowrap px-2 py-2 text-end text-[11px] lg:table-cell">
                     <button type="button" onClick={() => setSortKey("qname")} className="cursor-pointer font-medium" style={{ color: sortKey === "qname" ? "var(--accent)" : "var(--text-muted)" }}>
                       QNAME
                     </button>
                   </th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-start text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Protocols</th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-start text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Engines</th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-center text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Integrity</th>
-                  <th className="whitespace-nowrap px-2.5 py-2 text-center text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>{t(lang, "colCore")}</th>
+                  <th className="hidden whitespace-nowrap px-2 py-2 text-start text-[11px] font-medium 2xl:table-cell" style={{ color: "var(--text-muted)" }}>Protocols</th>
+                  <th className="whitespace-nowrap px-2 py-2 text-start text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Engines</th>
+                  <th className="hidden whitespace-nowrap px-2 py-2 text-center text-[11px] font-medium xl:table-cell" style={{ color: "var(--text-muted)" }}>Integrity</th>
+                  {showCoreCol && (
+                    <th className="whitespace-nowrap px-2 py-2 text-center text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>{t(lang, "colCore")}</th>
+                  )}
                   <th className="sticky end-0 px-2 py-2" style={{ background: "var(--bg-panel)" }} />
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((r, idx) => {
+                  const rowKey = `${r.candidate.ip}:${r.candidate.port}`;
+                  const isOpen = expandedRow === rowKey;
                   const e = r.metrics.edge?.extra ?? {};
                   const activeFlags = new Set((e.flags ?? "").split(/\s+/).filter(Boolean));
                   const rtt = r.metrics.core_ttfb_ms ?? r.metrics.http_p50_ms;
                   const integrity = e.hijack ?? "—";
                   const cleanInt = integrity.startsWith("CLEAN") || integrity === "TLS/QUIC";
                   return (
-                    <tr
-                      key={`${r.candidate.ip}:${r.candidate.port}`}
-                      className="transition-colors"
-                      style={{ borderBottom: "1px solid var(--border-subtle)" }}
-                      onMouseEnter={(eRow) => (eRow.currentTarget.style.background = "var(--bg-hover)")}
-                      onMouseLeave={(eRow) => (eRow.currentTarget.style.background = "transparent")}
-                    >
-                      <td className="font-mono-num whitespace-nowrap px-3 py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>{idx + 1}</td>
-                      <td className="font-mono-num whitespace-nowrap px-3 py-2 text-[11px] font-medium">
-                        {r.candidate.ip}:{r.candidate.port}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-end">
-                        <div className="inline-flex items-center gap-1.5">
-                          <div className="h-1.5 w-10 overflow-hidden rounded-full" style={{ background: "var(--bg-elevated)" }}>
-                            <div className="h-full rounded-full" style={{ width: `${Math.min(100, Math.max(0, r.score))}%`, background: scoreColor(r.score) }} />
+                    <>
+                      <tr
+                        key={rowKey}
+                        onClick={() => setExpandedRow(isOpen ? null : rowKey)}
+                        className="cursor-pointer transition-colors"
+                        style={{ borderBottom: isOpen ? "none" : "1px solid var(--border-subtle)" }}
+                        onMouseEnter={(eRow) => (eRow.currentTarget.style.background = "var(--bg-hover)")}
+                        onMouseLeave={(eRow) => (eRow.currentTarget.style.background = "transparent")}
+                      >
+                        <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>{idx + 1}</td>
+                        <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-[11px] font-medium">
+                          {r.candidate.ip}:{r.candidate.port}
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-2 text-end">
+                          <div className="inline-flex items-center gap-1.5">
+                            <div className="hidden h-1.5 w-8 overflow-hidden rounded-full xl:block" style={{ background: "var(--bg-elevated)" }}>
+                              <div className="h-full rounded-full" style={{ width: `${Math.min(100, Math.max(0, r.score))}%`, background: scoreColor(r.score) }} />
+                            </div>
+                            <span className="font-mono-num w-8 text-end text-[11px] font-semibold" style={{ color: scoreColor(r.score) }}>
+                              {r.score.toFixed(1)}
+                            </span>
                           </div>
-                          <span className="font-mono-num w-8 text-end text-[11px] font-semibold" style={{ color: scoreColor(r.score) }}>
-                            {r.score.toFixed(1)}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="font-mono-num whitespace-nowrap px-3 py-2 text-end text-[11px]">{rtt != null ? rtt.toFixed(1) : "—"}</td>
-                      <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                        {r.metrics.jitter_ms != null ? r.metrics.jitter_ms.toFixed(1) : "—"}
-                      </td>
-                      <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]">{e.loss_pct ?? "—"}</td>
-                      <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
-                        {r.metrics.core_download_mbps != null ? r.metrics.core_download_mbps.toFixed(2) : "—"}
-                      </td>
-                      <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
-                        {r.metrics.core_upload_mbps != null ? r.metrics.core_upload_mbps.toFixed(2) : "—"}
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2 text-center">
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                          style={{
-                            background: e.checks === "6/6" ? "var(--success-soft)" : "var(--bg-elevated)",
-                            color: e.checks === "6/6" ? "var(--success)" : "var(--text-secondary)",
-                          }}
-                        >
-                          {e.checks ?? "—"}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2">
-                        <div className="inline-flex items-center gap-1">
-                          {FLAG_ORDER.map((flag) => {
-                            const on = activeFlags.has(flag);
-                            return (
-                              <span
-                                key={flag}
-                                className="rounded px-1 py-0.5 font-mono-num text-[9px] font-medium"
-                                style={{
-                                  background: on ? "var(--success-soft)" : "var(--bg-elevated)",
-                                  color: on ? "var(--success)" : "var(--text-muted)",
-                                  opacity: on ? 1 : 0.45,
-                                }}
-                              >
-                                {flag}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      </td>
-                      <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]">{e.edns ?? "—"}</td>
-                      <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]">{e.max_qname ?? "—"}</td>
-                      <td className="font-mono-num max-w-[140px] truncate whitespace-nowrap px-2.5 py-2 text-[11px]" title={e.protocols ?? ""}>
-                        {e.protocols || "—"}
-                      </td>
-                      <td className="font-mono-num max-w-[180px] truncate whitespace-nowrap px-2.5 py-2 text-[11px]" title={e.engines ?? ""}>
-                        {e.engines ?? "—"}
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2 text-center">
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                          style={{
-                            background: cleanInt ? "var(--success-soft)" : "var(--danger-soft)",
-                            color: cleanInt ? "var(--success)" : "var(--danger)",
-                          }}
-                        >
-                          {integrity}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-2 text-center">
-                        {r.verified_by_core ? (
-                          <span className="rounded-full px-2 py-0.5 text-[10px] font-medium" style={{ background: "var(--success-soft)", color: "var(--success)" }}>
-                            OK
-                          </span>
-                        ) : r.failure_reason ? (
-                          <span title={r.failure_reason} className="rounded-full px-2 py-0.5 text-[10px] font-medium" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>
-                            Fail
-                          </span>
-                        ) : (
-                          <span style={{ color: "var(--text-muted)" }}>—</span>
+                        </td>
+                        <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]">{rtt != null ? rtt.toFixed(1) : "—"}</td>
+                        <td className="hidden font-mono-num whitespace-nowrap px-2 py-2 text-end text-[11px] xl:table-cell" style={{ color: "var(--text-secondary)" }}>
+                          {r.metrics.jitter_ms != null ? r.metrics.jitter_ms.toFixed(1) : "—"}
+                        </td>
+                        <td className="hidden font-mono-num whitespace-nowrap px-2 py-2 text-end text-[11px] xl:table-cell">{e.loss_pct ?? "—"}</td>
+                        {showThroughputCols && (
+                          <>
+                            <td className="font-mono-num whitespace-nowrap px-2 py-2 text-end text-[11px]">
+                              {r.metrics.core_download_mbps != null ? r.metrics.core_download_mbps.toFixed(2) : "—"}
+                            </td>
+                            <td className="font-mono-num whitespace-nowrap px-2 py-2 text-end text-[11px]">
+                              {r.metrics.core_upload_mbps != null ? r.metrics.core_upload_mbps.toFixed(2) : "—"}
+                            </td>
+                          </>
                         )}
-                      </td>
-                      <td className="sticky end-0 px-2 py-2 text-end" style={{ background: "var(--bg-app)" }}>
-                        <button
-                          type="button"
-                          onClick={() => void copy(r.candidate.ip)}
-                          className="rounded-md p-1.5 cursor-pointer"
-                          style={{ color: copiedKey === r.candidate.ip ? "var(--success)" : "var(--text-muted)" }}
+                        <td className="whitespace-nowrap px-2 py-2 text-center">
+                          <span
+                            title={e.flags ?? ""}
+                            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                            style={{
+                              background: e.checks === "6/6" ? "var(--success-soft)" : "var(--bg-elevated)",
+                              color: e.checks === "6/6" ? "var(--success)" : "var(--text-secondary)",
+                            }}
+                          >
+                            {e.checks ?? "—"}
+                          </span>
+                        </td>
+                        <td className="hidden whitespace-nowrap px-2 py-2 2xl:table-cell">
+                          <div className="inline-flex items-center gap-1">
+                            {FLAG_ORDER.map((flag) => {
+                              const on = activeFlags.has(flag);
+                              return (
+                                <span
+                                  key={flag}
+                                  className="rounded px-1 py-0.5 font-mono-num text-[9px] font-medium"
+                                  style={{
+                                    background: on ? "var(--success-soft)" : "var(--bg-elevated)",
+                                    color: on ? "var(--success)" : "var(--text-muted)",
+                                    opacity: on ? 1 : 0.45,
+                                  }}
+                                >
+                                  {flag}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </td>
+                        <td className="hidden font-mono-num whitespace-nowrap px-2 py-2 text-end text-[11px] lg:table-cell">{e.edns ?? "—"}</td>
+                        <td className="hidden font-mono-num whitespace-nowrap px-2 py-2 text-end text-[11px] lg:table-cell">{e.max_qname ?? "—"}</td>
+                        <td className="hidden font-mono-num max-w-[120px] truncate whitespace-nowrap px-2 py-2 text-[11px] 2xl:table-cell" title={e.protocols ?? ""}>
+                          {e.protocols || "—"}
+                        </td>
+                        <td className="font-mono-num max-w-[145px] truncate whitespace-nowrap px-2 py-2 text-[11px]" title={e.engines ?? ""}>
+                          {e.engines ?? "—"}
+                        </td>
+                        <td className="hidden whitespace-nowrap px-2 py-2 text-center xl:table-cell">
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                            style={{
+                              background: cleanInt ? "var(--success-soft)" : "var(--danger-soft)",
+                              color: cleanInt ? "var(--success)" : "var(--danger)",
+                            }}
+                          >
+                            {integrity}
+                          </span>
+                        </td>
+                        {showCoreCol && (
+                          <td className="whitespace-nowrap px-2 py-2 text-center">
+                            {r.verified_by_core ? (
+                              <span className="rounded-full px-2 py-0.5 text-[10px] font-medium" style={{ background: "var(--success-soft)", color: "var(--success)" }}>
+                                OK
+                              </span>
+                            ) : r.failure_reason ? (
+                              <span title={r.failure_reason} className="rounded-full px-2 py-0.5 text-[10px] font-medium" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>
+                                Fail
+                              </span>
+                            ) : (
+                              <span style={{ color: "var(--text-muted)" }}>—</span>
+                            )}
+                          </td>
+                        )}
+                        <td
+                          className="sticky end-0 px-2 py-2 text-end"
+                          style={{ background: "var(--bg-app)" }}
+                          onClick={(ev) => ev.stopPropagation()}
                         >
-                          {copiedKey === r.candidate.ip ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        </button>
-                      </td>
-                    </tr>
+                          <button
+                            type="button"
+                            onClick={() => void copy(r.candidate.ip)}
+                            className="rounded-md p-1.5 cursor-pointer"
+                            style={{ color: copiedKey === r.candidate.ip ? "var(--success)" : "var(--text-muted)" }}
+                          >
+                            {copiedKey === r.candidate.ip ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                          </button>
+                        </td>
+                      </tr>
+                      {isOpen && (
+                        <tr key={`${rowKey}:detail`} style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)" }}>
+                          <td colSpan={17} className="px-4 py-2.5 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                              <div className="inline-flex items-center gap-1">
+                                {FLAG_ORDER.map((flag) => {
+                                  const on = activeFlags.has(flag);
+                                  return (
+                                    <span
+                                      key={flag}
+                                      className="rounded px-1.5 py-0.5 font-mono-num text-[10px] font-medium"
+                                      style={{
+                                        background: on ? "var(--success-soft)" : "var(--bg-panel)",
+                                        color: on ? "var(--success)" : "var(--text-muted)",
+                                        opacity: on ? 1 : 0.5,
+                                      }}
+                                    >
+                                      {flag}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                              <span className="font-mono-num">EDNS: <b>{e.edns ?? "—"}</b></span>
+                              <span className="font-mono-num">QNAME: <b>{e.max_qname ?? "—"}</b></span>
+                              <span className="font-mono-num">Jitter: <b>{r.metrics.jitter_ms != null ? `${r.metrics.jitter_ms.toFixed(1)}ms` : "—"}</b></span>
+                              <span className="font-mono-num">Loss: <b>{e.loss_pct ?? "—"}</b></span>
+                              <span className="font-mono-num">Protos: <b>{e.protocols || "—"}</b></span>
+                              <span className="font-mono-num">Records: <b>{e.records ?? "—"}</b></span>
+                              <span className="font-mono-num">Engines: <b>{e.engines ?? "—"}</b></span>
+                              <span className="font-mono-num">Integrity: <b>{integrity}</b></span>
+                              {r.failure_reason && (
+                                <span className="font-mono-num" style={{ color: "var(--danger)" }}>
+                                  Core Error: {r.failure_reason}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </>
                   );
                 })}
               </tbody>
@@ -1435,6 +1586,25 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
                 <button type="button" onClick={() => setExportModal(null)} className="cursor-pointer">
                   <X className="h-4 w-4" style={{ color: "var(--text-muted)" }} />
                 </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {EXPORT_BUTTONS.map((fmt) => {
+                  const active = exportModal.formatId === fmt.id;
+                  return (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      onClick={() => void openExport(fmt.id, fmt.label)}
+                      className="rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                      style={{
+                        background: active ? "var(--accent)" : "var(--bg-elevated)",
+                        color: active ? "#fff" : "var(--text-secondary)",
+                      }}
+                    >
+                      {fmt.label}
+                    </button>
+                  );
+                })}
               </div>
               <textarea
                 readOnly

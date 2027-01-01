@@ -361,6 +361,16 @@ async fn check_app_update(include_prereleases: Option<bool>) -> Result<AppUpdate
 }
 
 #[tauri::command]
+fn get_app_version() -> String {
+    option_env!("PROBEFORGE_VERSION")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .trim_start_matches(['v', 'V'])
+        .to_string()
+}
+
+#[tauri::command]
 async fn list_range_datasets(
     state: State<'_, AppState>,
 ) -> Result<Vec<range_store::RangeDataset>, String> {
@@ -817,6 +827,7 @@ fn main() {
             delete_history_session,
             clear_history,
             check_app_update,
+            get_app_version,
             open_external_url,
             download_app_update,
             list_range_datasets,

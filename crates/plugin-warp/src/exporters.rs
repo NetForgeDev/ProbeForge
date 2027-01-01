@@ -38,6 +38,40 @@ fn effective_server_pub(settings: &WarpSettings) -> &str {
     }
 }
 
+fn is_masque_result(item: &ScanResult) -> bool {
+    item.metrics
+        .edge
+        .as_ref()
+        .and_then(|e| e.extra.get("proto"))
+        .is_some_and(|p| p.starts_with("masque"))
+}
+
+fn filter_wg_results(results: &[ScanResult]) -> CoreResult<Vec<&ScanResult>> {
+    if results.is_empty() {
+        return Err(CoreError::Export("no scan results to export".to_string()));
+    }
+    let filtered: Vec<&ScanResult> = results.iter().filter(|r| !is_masque_result(r)).collect();
+    if filtered.is_empty() {
+        return Err(CoreError::Export(
+            "no WireGuard/AmneziaWG endpoints found in current results".to_string(),
+        ));
+    }
+    Ok(filtered)
+}
+
+fn filter_masque_results(results: &[ScanResult]) -> CoreResult<Vec<&ScanResult>> {
+    if results.is_empty() {
+        return Err(CoreError::Export("no scan results to export".to_string()));
+    }
+    let filtered: Vec<&ScanResult> = results.iter().filter(|r| is_masque_result(r)).collect();
+    if filtered.is_empty() {
+        return Err(CoreError::Export(
+            "no MASQUE endpoints found in current results".to_string(),
+        ));
+    }
+    Ok(filtered)
+}
+
 fn build_single_wg_conf(
     item: &ScanResult,
     settings: &WarpSettings,
@@ -123,14 +157,12 @@ pub fn export_wg_conf(
     settings: &WarpSettings,
     include_amnezia: bool,
 ) -> CoreResult<String> {
-    if results.is_empty() {
-        return Err(CoreError::Export("no scan results to export".to_string()));
+    let wg_rows = filter_wg_results(results)?;
+    if wg_rows.len() == 1 {
+        return Ok(build_single_wg_conf(wg_rows[0], settings, include_amnezia));
     }
-    if results.len() == 1 {
-        return Ok(build_single_wg_conf(&results[0], settings, include_amnezia));
-    }
-    let mut sections = Vec::with_capacity(results.len());
-    for (idx, item) in results.iter().enumerate() {
+    let mut sections = Vec::with_capacity(wg_rows.len());
+    for (idx, item) in wg_rows.into_iter().enumerate() {
         let ep = format_endpoint(item.candidate.ip, item.candidate.port);
         let conf = build_single_wg_conf(item, settings, include_amnezia);
         sections.push(format!(
@@ -144,9 +176,7 @@ pub fn export_wg_conf(
 
 /// Exports `Xray-core` WireGuard outbound JSON (optionally chained as `WARP-in-WARP`).
 pub fn export_xray_json(results: &[ScanResult], settings: &WarpSettings) -> CoreResult<String> {
-    if results.is_empty() {
-        return Err(CoreError::Export("no scan results to export".to_string()));
-    }
+    let wg_rows = filter_wg_results(results)?;
     let reserved = parse_reserved_bytes(&settings.account.reserved);
     let mtu = if settings.account.mtu == 0 {
         1280
@@ -175,17 +205,17 @@ pub fn export_xray_json(results: &[ScanResult], settings: &WarpSettings) -> Core
     };
 
     let value: Value = if settings.warp_in_warp {
-        let mut primary = build_one(&results[0], "warp-out".to_string());
-        let hop2_src = results.get(1).unwrap_or(&results[0]);
+        let mut primary = build_one(wg_rows[0], "warp-out".to_string());
+        let hop2_src = wg_rows.get(1).copied().unwrap_or(wg_rows[0]);
         let mut hop2 = build_one(hop2_src, "warp-in-warp".to_string());
         hop2["streamSettings"] = json!({ "sockopt": { "dialerProxy": "warp-out" } });
         primary["tag"] = Value::String("warp-out".to_string());
         json!({ "outbounds": [hop2, primary] })
-    } else if results.len() == 1 {
-        build_one(&results[0], "warp-out".to_string())
+    } else if wg_rows.len() == 1 {
+        build_one(wg_rows[0], "warp-out".to_string())
     } else {
-        let list: Vec<Value> = results
-            .iter()
+        let list: Vec<Value> = wg_rows
+            .into_iter()
             .enumerate()
             .map(|(i, item)| build_one(item, format!("warp-{}", i + 1)))
             .collect();
@@ -198,9 +228,7 @@ pub fn export_xray_json(results: &[ScanResult], settings: &WarpSettings) -> Core
 
 /// Exports `sing-box` WireGuard outbound JSON.
 pub fn export_singbox_json(results: &[ScanResult], settings: &WarpSettings) -> CoreResult<String> {
-    if results.is_empty() {
-        return Err(CoreError::Export("no scan results to export".to_string()));
-    }
+    let wg_rows = filter_wg_results(results)?;
     let reserved = parse_reserved_bytes(&settings.account.reserved);
     let v4 = ensure_cidr(&settings.account.ipv4_address, "172.16.0.2/32", false);
     let v6 = ensure_cidr(&settings.account.ipv6_address, "2606:4700:110::2/128", true);
@@ -222,11 +250,11 @@ pub fn export_singbox_json(results: &[ScanResult], settings: &WarpSettings) -> C
             "mtu": mtu
         })
     };
-    let value: Value = if results.len() == 1 {
-        build_one(&results[0], "warp-out".to_string())
+    let value: Value = if wg_rows.len() == 1 {
+        build_one(wg_rows[0], "warp-out".to_string())
     } else {
-        let list: Vec<Value> = results
-            .iter()
+        let list: Vec<Value> = wg_rows
+            .into_iter()
             .enumerate()
             .map(|(i, item)| build_one(item, format!("warp-{}", i + 1)))
             .collect();
@@ -238,9 +266,8 @@ pub fn export_singbox_json(results: &[ScanResult], settings: &WarpSettings) -> C
 
 /// Exports `usque` MASQUE configuration JSON for the top candidate endpoint.
 pub fn export_usque_json(results: &[ScanResult], settings: &WarpSettings) -> CoreResult<String> {
-    let best = results
-        .first()
-        .ok_or_else(|| CoreError::Export("no scan results to export".to_string()))?;
+    let masque_rows = filter_masque_results(results)?;
+    let best = masque_rows[0];
     let use_h2 = best
         .metrics
         .edge
@@ -284,9 +311,7 @@ pub fn export_mihomo_masque_yaml(
     results: &[ScanResult],
     settings: &WarpSettings,
 ) -> CoreResult<String> {
-    if results.is_empty() {
-        return Err(CoreError::Export("no scan results to export".to_string()));
-    }
+    let masque_rows = filter_masque_results(results)?;
     let base: Value = if !settings.usque_config_json.trim().is_empty() {
         serde_json::from_str(settings.usque_config_json.trim()).unwrap_or_else(|_| json!({}))
     } else {
@@ -314,7 +339,7 @@ pub fn export_mihomo_masque_yaml(
     };
 
     let mut yaml = String::from("proxies:\n");
-    for (idx, item) in results.iter().enumerate() {
+    for (idx, item) in masque_rows.into_iter().enumerate() {
         let sni = item
             .metrics
             .edge
@@ -367,6 +392,44 @@ mod tests {
         assert!(conf.contains("S2 = 0"));
         assert!(conf.contains("H1 = 1"));
         assert!(conf.contains("H4 = 4"));
+        Ok(())
+    }
+
+    #[test]
+    fn dual_exports_filter_wg_and_masque_results() -> CoreResult<()> {
+        let mut wg = ScanResult::new(TargetCandidate::new(
+            IpAddr::V4(Ipv4Addr::new(162, 159, 192, 1)),
+            2408,
+            "162.159.192.0/24",
+        ));
+        wg.metrics
+            .edge
+            .get_or_insert_with(Default::default)
+            .extra
+            .insert("proto".to_string(), "awg".to_string());
+
+        let mut mq = ScanResult::new(TargetCandidate::new(
+            IpAddr::V4(Ipv4Addr::new(162, 159, 198, 1)),
+            443,
+            "162.159.198.0/24",
+        ));
+        mq.metrics
+            .edge
+            .get_or_insert_with(Default::default)
+            .extra
+            .insert("proto".to_string(), "masque_h3".to_string());
+
+        let settings = WarpSettings::default();
+        let wg_conf = export_wg_conf(&[wg.clone(), mq.clone()], &settings, true)?;
+        assert!(wg_conf.contains("162.159.192.1:2408"));
+        assert!(!wg_conf.contains("162.159.198.1"));
+
+        let mq_yaml = export_mihomo_masque_yaml(&[wg.clone(), mq.clone()], &settings)?;
+        assert!(mq_yaml.contains("162.159.198.1"));
+        assert!(!mq_yaml.contains("162.159.192.1"));
+
+        assert!(export_wg_conf(&[mq], &settings, true).is_err());
+        assert!(export_usque_json(&[wg], &settings).is_err());
         Ok(())
     }
 }

@@ -125,9 +125,9 @@ pub fn preset_profile_full(
         NoisePreset::Quic => {
             let i1 = if !domain.is_empty() {
                 let ch_hex = encode_hex(&encode_tls_client_hello_sni(domain));
-                format!("<b {QUIC_PREFIX_HEX}><r 8><b 08><r 8><b 0000><b {ch_hex}><r 48>")
+                format!("<b {QUIC_PREFIX_HEX}><r 8><b 0x08><r 8><b 0x0000><b {ch_hex}><r 48>")
             } else {
-                format!("<b {QUIC_PREFIX_HEX}><r 8><b 08><r 8><b 0040><r 128>")
+                format!("<b {QUIC_PREFIX_HEX}><r 8><b 0x08><r 8><b 0x0040><r 128>")
             };
             (
                 3,
@@ -145,11 +145,11 @@ pub fn preset_profile_full(
         NoisePreset::QuicMimic => {
             let i1 = if !domain.is_empty() {
                 let ch_hex = encode_hex(&encode_tls_client_hello_sni(domain));
-                format!("<b {QUIC_PREFIX_HEX}><r 8><b 08><r 8><t><b {ch_hex}><r 64>")
+                format!("<b {QUIC_PREFIX_HEX}><r 8><b 0x08><r 8><t><b {ch_hex}><r 64>")
             } else {
-                format!("<b {QUIC_PREFIX_HEX}><r 8><b 08><r 8><t><r 240>")
+                format!("<b {QUIC_PREFIX_HEX}><r 8><b 0x08><r 8><t><r 240>")
             };
-            let i2 = format!("<b {QUIC_PREFIX_HEX}><r 8><b 00><r 96>");
+            let i2 = format!("<b {QUIC_PREFIX_HEX}><r 8><b 0x00><r 96>");
             (
                 4,
                 36,
@@ -160,11 +160,11 @@ pub fn preset_profile_full(
         NoisePreset::QuicMultiCycle => {
             let i1 = if !domain.is_empty() {
                 let ch_hex = encode_hex(&encode_tls_client_hello_sni(domain));
-                format!("<b {QUIC_PREFIX_HEX}><r 8><b 08><r 8><b {ch_hex}><r 40>")
+                format!("<b {QUIC_PREFIX_HEX}><r 8><b 0x08><r 8><b {ch_hex}><r 40>")
             } else {
-                format!("<b {QUIC_PREFIX_HEX}><r 8><b 08><r 8><t><r 160>")
+                format!("<b {QUIC_PREFIX_HEX}><r 8><b 0x08><r 8><t><r 160>")
             };
-            let i2 = format!("<b {QUIC_PREFIX_HEX}><r 8><b 08><r 8><r 96>");
+            let i2 = format!("<b {QUIC_PREFIX_HEX}><r 8><b 0x08><r 8><r 96>");
             let i3 = "<t><r 64>".to_string();
             (3, 32, 88, [i1, i2, i3, String::new(), String::new()])
         }
@@ -257,11 +257,11 @@ pub fn preset_profile_full(
         NoisePreset::FullMimicChain => {
             let q = if !domain.is_empty() {
                 format!(
-                    "<b {QUIC_PREFIX_HEX}><r 8><b 08><r 8><b {}>",
+                    "<b {QUIC_PREFIX_HEX}><r 8><b 0x08><r 8><b {}>",
                     encode_hex(&encode_tls_client_hello_sni(domain))
                 )
             } else {
-                format!("<b {QUIC_PREFIX_HEX}><r 8><b 08><r 8><r 128>")
+                format!("<b {QUIC_PREFIX_HEX}><r 8><b 0x08><r 8><r 128>")
             };
             let d = if !domain.is_empty() {
                 format!("<b {}>", encode_hex(&encode_dns_query(domain, 1)))
@@ -547,5 +547,29 @@ mod tests {
         }
         let off = generate_amnezia_config(AmneziaVersion::WarpCompatible, NoisePreset::Off);
         assert_eq!(estimate_overhead_bytes(&off), 0);
+    }
+
+    #[test]
+    fn all_cps_hex_tokens_include_0x_prefix_for_go_clients() {
+        for &preset in NoisePreset::search_order() {
+            for domain in ["", "cdn.example.org"] {
+                let cfg = generate_amnezia_config_with_domain(
+                    AmneziaVersion::WarpCompatible,
+                    preset,
+                    domain,
+                );
+                for tpl in [&cfg.i1, &cfg.i2, &cfg.i3, &cfg.i4, &cfg.i5] {
+                    let mut rest = tpl.as_str();
+                    while let Some(pos) = rest.find("<b ") {
+                        let after = &rest[pos + 3..];
+                        assert!(
+                            after.starts_with("0x"),
+                            "preset {preset:?} missing 0x prefix in '{tpl}'"
+                        );
+                        rest = after;
+                    }
+                }
+            }
+        }
     }
 }

@@ -116,13 +116,16 @@ pub async fn register_masque_account(license_key: Option<&str>) -> CoreResult<Va
         .to_string();
 
     if let Some(key) = license_key.map(str::trim).filter(|k| !k.is_empty()) {
-        let _ = client
+        client
             .put(format!("{CF_MASQUE_REG_URL}/{id}/account"))
             .header("Authorization", format!("Bearer {token}"))
             .header("CF-Client-Version", CF_CLIENT_VERSION)
             .json(&json!({ "license": key }))
             .send()
-            .await;
+            .await
+            .map_err(|e| CoreError::Network(format!("MASQUE license request failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| CoreError::Network(format!("MASQUE license rejected: {e}")))?;
     }
 
     let enroll_resp: Value = client
@@ -168,7 +171,7 @@ pub async fn register_masque_account(license_key: Option<&str>) -> CoreResult<Va
         "private_key": masque_priv_b64,
         "endpoint_v4": clean_ip(ep.and_then(|e| e.get("v4")).and_then(Value::as_str), "162.159.198.1"),
         "endpoint_v6": clean_ip(ep.and_then(|e| e.get("v6")).and_then(Value::as_str), "2606:4700:103::1"),
-        "endpoint_h2_v4": "162.159.198.2",
+        "endpoint_h2_v4": "",
         "endpoint_h2_v6": "",
         "endpoint_pub_key": strip_pem_to_b64(raw_pub),
         "id": id,

@@ -35,8 +35,15 @@ use crate::models::{
 };
 use crate::probe::{
     find_working_masque_sni, outcome_to_result, probe_masque_h2, probe_masque_h3, probe_wg_udp,
-    probe_wg_udp_detailed, WgProbeResult,
+    probe_wg_udp_detailed, score_warp_result, WgProbeResult,
 };
+
+/// Zero-packet routing table check to see if this host has an outbound IPv6 route.
+pub(crate) fn has_ipv6_route() -> bool {
+    std::net::UdpSocket::bind("[::]:0")
+        .and_then(|sock| sock.connect("[2606:4700:4700::1111]:443"))
+        .is_ok()
+}
 
 pub use account::{
     derive_public_key, generate_keypair, parse_reserved_bytes, register_warp_account,
@@ -207,10 +214,15 @@ async fn build_target_list(
             targets.extend(list.into_iter().map(|c| (c, TargetKind::MasqueH3)));
         }
         if want_masque_h2 {
+            let h2_ports = if !settings.custom_ports.is_empty() {
+                settings.custom_ports.clone()
+            } else {
+                vec![443, 8443, 4443]
+            };
             let cfg = SamplerConfig {
                 name: "warp-masque-h2".to_string(),
                 cidrs,
-                ports: vec![443, 8443, 4443],
+                ports: h2_ports,
                 include_v4,
                 include_v6,
                 max_candidates: per_kind,
@@ -705,15 +717,15 @@ impl ScannerPlugin for WarpPlugin {
         .await;
 
         let wg_keys: Option<(String, String)> = {
-            let priv_k = settings.account.private_key.trim();
-            let pub_k = settings.account.server_public_key.trim();
+            let priv_k = settings.account.private_key.trim().replace(' ', "+");
+            let pub_k = settings.account.server_public_key.trim().replace(' ', "+");
             if !priv_k.is_empty() {
                 let effective_pub = if pub_k.is_empty() {
-                    crate::models::CLOUDFLARE_WARP_SERVER_PUBKEY
+                    crate::models::CLOUDFLARE_WARP_SERVER_PUBKEY.to_string()
                 } else {
                     pub_k
                 };
-                Some((priv_k.to_string(), effective_pub.to_string()))
+                Some((priv_k, effective_pub))
             } else {
                 None
             }
@@ -1026,6 +1038,9 @@ impl ScannerPlugin for WarpPlugin {
         passed.sort_by(|a, b| b.score.total_cmp(&a.score));
         if settings.verify_with_core && !passed.is_empty() && !host.cancel.is_cancelled() {
             run_real_tunnel_verification(&mut passed, &settings, &active_sni, &host).await;
+            for item in &mut passed {
+                item.score = score_warp_result(item);
+            }
             passed.sort_by(|a, b| {
                 b.verified_by_core
                     .cmp(&a.verified_by_core)

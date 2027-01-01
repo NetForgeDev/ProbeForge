@@ -24,8 +24,8 @@ use crate::noise::build_wg_handshake_initiation;
 pub struct ProbeOutcome {
     pub proto: &'static str,
     pub rtt_p50_ms: f64,
-    pub jitter_ms: f64,
-    pub drop_rate: f64,
+    pub jitter_ms: Option<f64>,
+    pub drop_rate: Option<f64>,
     pub tls_version: Option<String>,
     pub alpn: Option<String>,
     pub detail: Option<String>,
@@ -352,8 +352,8 @@ pub async fn probe_wg_udp_detailed(
         return Ok(WgProbeResult::Hit(ProbeOutcome {
             proto: if has_awg { "awg" } else { "wg" },
             rtt_p50_ms: p50,
-            jitter_ms: jitter,
-            drop_rate,
+            jitter_ms: (rtts.len() > 1).then_some(jitter),
+            drop_rate: Some(drop_rate),
             tls_version: None,
             alpn: None,
             detail: Some(amnezia.noise_preset.as_str().to_string()),
@@ -414,8 +414,8 @@ pub async fn probe_masque_h3(
     Ok(Some(ProbeOutcome {
         proto: "masque_h3",
         rtt_p50_ms: p50,
-        jitter_ms: jitter,
-        drop_rate,
+        jitter_ms: (rtts.len() > 1).then_some(jitter),
+        drop_rate: Some(drop_rate),
         tls_version: Some("QUICv1".to_string()),
         alpn: Some("h3".to_string()),
         detail: None,
@@ -467,8 +467,9 @@ pub async fn probe_masque_h2(
     Ok(Some(ProbeOutcome {
         proto: "masque_h2",
         rtt_p50_ms: rtt,
-        jitter_ms: 0.0,
-        drop_rate: 0.0,
+        // Single-shot TLS handshake does not measure multi-sample jitter or loss.
+        jitter_ms: None,
+        drop_rate: None,
         tls_version: tls_ver,
         alpn,
         detail: Some(sni.trim().to_string()),
@@ -477,25 +478,47 @@ pub async fn probe_masque_h2(
 }
 
 /// Converts a successful [`ProbeOutcome`] into a scored [`ScanResult`].
+/// Computes a normalized score in `0.0..=100.0` using real-tunnel TTFB when available.
+pub fn score_warp_result(result: &ScanResult) -> f64 {
+    let rtt = result
+        .metrics
+        .core_ttfb_ms
+        .or(result.metrics.http_p50_ms)
+        .unwrap_or(9999.0);
+    let latency_score = 100.0 / (1.0 + rtt / 150.0);
+    let jitter_score = result
+        .metrics
+        .jitter_ms
+        .map(|j| 100.0 / (1.0 + j / 40.0))
+        .unwrap_or(50.0);
+    let stability_score = result
+        .metrics
+        .drop_rate
+        .map(|d| (1.0 - d).clamp(0.0, 1.0) * 100.0)
+        .unwrap_or(60.0);
+    let proto = result
+        .metrics
+        .edge
+        .as_ref()
+        .and_then(|e| e.extra.get("proto"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let proto_bonus = match proto {
+        "masque_h3" => 4.0,
+        "awg" => 3.0,
+        "masque_h2" => 2.0,
+        _ => 0.0,
+    };
+    (0.45 * latency_score + 0.25 * jitter_score + 0.30 * stability_score + proto_bonus)
+        .clamp(0.0, 100.0)
+}
+
 pub fn outcome_to_result(
     candidate: TargetCandidate,
     outcome: ProbeOutcome,
     sni: &str,
     mtu: u16,
 ) -> ScanResult {
-    let latency_score = 100.0 / (1.0 + outcome.rtt_p50_ms / 150.0);
-    let jitter_score = 100.0 / (1.0 + outcome.jitter_ms / 40.0);
-    let stability_score = (1.0 - outcome.drop_rate).clamp(0.0, 1.0) * 100.0;
-    // Slight preference for H3/AWG over pure fallback when latencies tie.
-    let proto_bonus = match outcome.proto {
-        "masque_h3" => 4.0,
-        "awg" => 3.0,
-        "masque_h2" => 2.0,
-        _ => 0.0,
-    };
-    let score = (0.45 * latency_score + 0.25 * jitter_score + 0.30 * stability_score + proto_bonus)
-        .clamp(0.0, 100.0);
-
     let mut edge = EdgeMeta {
         provider: Some("cloudflare-warp".to_string()),
         pop_code: Some(outcome.proto.to_ascii_uppercase()),
@@ -505,10 +528,10 @@ pub fn outcome_to_result(
     };
     edge.extra
         .insert("proto".to_string(), outcome.proto.to_string());
-    edge.extra.insert(
-        "loss_pct".to_string(),
-        format!("{:.0}%", outcome.drop_rate * 100.0),
-    );
+    if let Some(loss) = outcome.drop_rate {
+        edge.extra
+            .insert("loss_pct".to_string(), format!("{:.0}%", loss * 100.0));
+    }
     edge.extra.insert("mtu".to_string(), mtu.to_string());
     if let Some(detail) = outcome.detail {
         edge.extra.insert("profile".to_string(), detail);
@@ -517,20 +540,22 @@ pub fn outcome_to_result(
         edge.extra.insert("sni".to_string(), sni.trim().to_string());
     }
 
-    ScanResult {
+    let mut result = ScanResult {
         candidate,
         passed_stages: vec![ProbeStage::Custom(outcome.proto.to_string())],
         metrics: ProbeMetrics {
             http_p50_ms: Some(outcome.rtt_p50_ms),
-            jitter_ms: Some(outcome.jitter_ms),
-            drop_rate: Some(outcome.drop_rate),
+            jitter_ms: outcome.jitter_ms,
+            drop_rate: outcome.drop_rate,
             edge: Some(edge),
             ..ProbeMetrics::default()
         },
-        score,
+        score: 0.0,
         verified_by_core: outcome.verified,
         failure_reason: None,
-    }
+    };
+    result.score = score_warp_result(&result);
+    result
 }
 
 /// Tests candidate MASQUE SNIs concurrently against `probe_ip:port` and returns the fastest reachable SNI.

@@ -48,10 +48,11 @@ async fn resolve_sample_ips(
         settings.ip_version,
         WarpIpVersion::V4Only | WarpIpVersion::DualStack
     );
-    let include_v6 = matches!(
-        settings.ip_version,
-        WarpIpVersion::V6Only | WarpIpVersion::DualStack
-    );
+    let include_v6 = match settings.ip_version {
+        WarpIpVersion::V6Only => true,
+        WarpIpVersion::V4Only => false,
+        WarpIpVersion::DualStack => crate::has_ipv6_route(),
+    };
     let mut cidrs = if !settings.custom_cidrs.is_empty() {
         settings.custom_cidrs.clone()
     } else {
@@ -173,7 +174,9 @@ pub async fn run_warp_autotune(
                     {
                         passed = passed.saturating_add(1);
                         rtts.push(o.rtt_p50_ms);
-                        jitters.push(o.jitter_ms);
+                        if let Some(j) = o.jitter_ms {
+                            jitters.push(j);
+                        }
                     }
                 }
                 let total = ip_list.len();
@@ -182,8 +185,8 @@ pub async fn run_warp_autotune(
                     (None, None)
                 } else {
                     let (r, _, _) = compute_latency_stats(&rtts);
-                    let (j, _, _) = compute_latency_stats(&jitters);
-                    (Some(r), Some(j))
+                    let j = (!jitters.is_empty()).then(|| compute_latency_stats(&jitters).0);
+                    (Some(r), j)
                 };
                 let pass_rate = passed as f64 / total.max(1) as f64;
                 let score = score_profile(pass_rate, rtt_p50, jit_p50, overhead);

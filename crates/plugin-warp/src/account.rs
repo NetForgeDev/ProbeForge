@@ -5,7 +5,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use nf_core::{CoreError, CoreResult};
-use rand::Rng;
+use rand::{rngs::OsRng, Rng, RngCore};
 use serde_json::{json, Value};
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -17,7 +17,7 @@ const USER_AGENT: &str = "okhttp/3.12.1";
 /// Generates a fresh WireGuard/AmneziaWG X25519 `(private_key_b64, public_key_b64)` keypair.
 pub fn generate_keypair() -> (String, String) {
     let mut raw = [0u8; 32];
-    rand::thread_rng().fill(&mut raw);
+    OsRng.fill_bytes(&mut raw);
     let secret = StaticSecret::from(raw);
     let public = PublicKey::from(&secret);
     (
@@ -123,20 +123,20 @@ pub async fn register_warp_account(license_key: Option<&str>) -> CoreResult<Warp
     let applied_license = match license_key.map(str::trim).filter(|k| !k.is_empty()) {
         Some(key) if !device_id.is_empty() && !token.is_empty() => {
             let url = format!("{CF_REG_URL}/{device_id}/account");
-            let put_res = client
+            let body: Value = client
                 .put(&url)
                 .header("Authorization", format!("Bearer {token}"))
                 .header("CF-Client-Version", "a-6.11-2223")
                 .json(&json!({ "license": key }))
                 .send()
-                .await;
-            if let Ok(ok) = put_res {
-                if let Ok(updated) = ok.error_for_status() {
-                    if let Ok(body) = updated.json::<Value>().await {
-                        resp["account"] = body;
-                    }
-                }
-            }
+                .await
+                .map_err(|e| CoreError::Network(format!("WARP+ license request failed: {e}")))?
+                .error_for_status()
+                .map_err(|e| CoreError::Network(format!("WARP+ license rejected: {e}")))?
+                .json()
+                .await
+                .map_err(|e| CoreError::Network(format!("invalid WARP+ license JSON: {e}")))?;
+            resp["account"] = body;
             key.to_string()
         }
         _ => String::new(),

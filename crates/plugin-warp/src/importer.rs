@@ -375,16 +375,23 @@ fn import_json_config(raw: &str, current: &WarpSettings) -> CoreResult<ImportSum
     {
         next.usque_config_json =
             serde_json::to_string_pretty(node).unwrap_or_else(|_| raw.to_string());
-        let has_h2 = node
+        let ep_v4 = node
+            .get("endpoint_v4")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ep_h2_v4 = node
             .get("endpoint_h2_v4")
             .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        // Prefer H3 (`endpoint_v4`) when present so enrolled configs aren't misread as H2.
+        let has_h2 = ep_v4.is_none() && ep_h2_v4.is_some();
         let ep_ip = if has_h2 {
-            node.get("endpoint_h2_v4").and_then(Value::as_str)
+            ep_h2_v4.unwrap_or("162.159.198.2")
         } else {
-            node.get("endpoint_v4").and_then(Value::as_str)
-        }
-        .unwrap_or("162.159.198.1");
+            ep_v4.unwrap_or("162.159.198.1")
+        };
         let (h, p) = split_host_port(ep_ip);
         let ep = format_endpoint_only(&h, Some(p.unwrap_or(443)));
         next.protocol = if has_h2 {
@@ -507,16 +514,31 @@ fn import_mihomo_yaml(raw: &str, current: &WarpSettings) -> CoreResult<ImportSum
     let mut v4 = String::new();
     let mut v6 = String::new();
 
+    let mut seen_entry = false;
     for line in raw.lines() {
-        let cleaned = line.trim().trim_start_matches('-').trim();
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with("- ") && seen_entry {
+            // Stop at the second proxy item so multi-proxy lists never merge fields.
+            break;
+        }
+        let cleaned = trimmed.trim_start_matches('-').trim();
         let Some((k_raw, v_raw)) = cleaned.split_once(':') else {
             continue;
         };
         let key = k_raw.trim().to_ascii_lowercase();
         let val = v_raw.trim().trim_matches('"').trim_matches('\'');
         match key.as_str() {
-            "type" => is_masque = val.eq_ignore_ascii_case("masque"),
-            "server" => server = val.to_string(),
+            "type" => {
+                is_masque = val.eq_ignore_ascii_case("masque");
+                seen_entry = true;
+            }
+            "server" => {
+                server = val.to_string();
+                seen_entry = true;
+            }
             "port" => port = val.parse::<u16>().ok(),
             "private-key" => priv_key = val.to_string(),
             "public-key" => pub_key = val.to_string(),
@@ -606,6 +628,25 @@ mod tests {
         let m = import_warp_config(yaml, &WarpSettings::default())?;
         assert_eq!(m.detected_format, "mihomo_masque");
         assert_eq!(m.settings.protocol, WarpProtocol::MasqueH3);
+        Ok(())
+    }
+
+    #[test]
+    fn usque_json_with_both_endpoints_imports_as_masque_h3() -> CoreResult<()> {
+        let raw = r#"{"private_key":"P","endpoint_v4":"162.159.198.1","endpoint_h2_v4":"162.159.198.2","endpoint_pub_key":"K"}"#;
+        let res = import_warp_config(raw, &WarpSettings::default())?;
+        assert_eq!(res.detected_format, "usque_json");
+        assert_eq!(res.settings.protocol, WarpProtocol::MasqueH3);
+        assert_eq!(res.endpoint.as_deref(), Some("162.159.198.1:443"));
+        Ok(())
+    }
+
+    #[test]
+    fn mihomo_yaml_skips_comments_and_stops_at_second_proxy() -> CoreResult<()> {
+        let yaml = "proxies:\n  # type: wireguard\n  - name: \"First\"\n    type: masque\n    server: \"162.159.198.1\"\n    port: 443\n  - name: \"Second\"\n    type: wireguard\n    server: \"162.159.192.9\"\n    port: 2408\n";
+        let res = import_warp_config(yaml, &WarpSettings::default())?;
+        assert_eq!(res.detected_format, "mihomo_masque");
+        assert_eq!(res.endpoint.as_deref(), Some("162.159.198.1:443"));
         Ok(())
     }
 }

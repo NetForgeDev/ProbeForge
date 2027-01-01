@@ -67,13 +67,20 @@ pub fn build_pooled_config(
 
 /// Extracts a single outbound object from either a raw outbound JSON or a full Xray config JSON.
 pub fn extract_raw_outbound(input: &Value) -> CoreResult<Value> {
-    if let Some(first) = input
-        .get("outbounds")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-    {
-        if first.is_object() {
-            return Ok(first.clone());
+    if let Some(arr) = input.get("outbounds").and_then(Value::as_array) {
+        let proxy = arr.iter().find(|item| {
+            let proto = item
+                .get("protocol")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase);
+            item.is_object()
+                && !matches!(
+                    proto.as_deref(),
+                    Some("freedom" | "blackhole" | "dns" | "loopback")
+                )
+        });
+        if let Some(found) = proxy.or_else(|| arr.iter().find(|item| item.is_object())) {
+            return Ok(found.clone());
         }
     }
     if input.is_object() {
@@ -131,6 +138,47 @@ pub fn build_pooled_config_from_raw(raw_input: &Value, slots: &[PoolSlot]) -> Co
     }))
 }
 
+fn promote_domain_if_missing(outbound: &mut Map<String, Value>, domain: &str) {
+    let Some(stream) = outbound
+        .get_mut("streamSettings")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let set_if_empty = |obj: &mut Map<String, Value>, key: &str| {
+        let empty = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty());
+        if empty {
+            obj.insert(key.to_string(), Value::String(domain.to_string()));
+        }
+    };
+    for sec_key in ["tlsSettings", "realitySettings"] {
+        if let Some(sec) = stream.get_mut(sec_key).and_then(Value::as_object_mut) {
+            set_if_empty(sec, "serverName");
+        }
+    }
+    if let Some(ws) = stream.get_mut("wsSettings").and_then(Value::as_object_mut) {
+        let headers = ws
+            .entry("headers".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(h) = headers.as_object_mut() {
+            set_if_empty(h, "Host");
+        }
+    }
+    for net_key in ["httpupgradeSettings", "xhttpSettings"] {
+        if let Some(net) = stream.get_mut(net_key).and_then(Value::as_object_mut) {
+            set_if_empty(net, "host");
+        }
+    }
+}
+
+fn take_domain(target: &Map<String, Value>, key: &str) -> Option<String> {
+    let raw = target.get(key).and_then(Value::as_str)?.trim();
+    (!raw.is_empty() && raw.parse::<IpAddr>().is_err()).then(|| raw.to_string())
+}
+
 fn patch_outbound_destination(
     outbound: &mut Value,
     tag: &str,
@@ -149,32 +197,32 @@ fn patch_outbound_destination(
         .and_then(Value::as_object_mut)
         .ok_or_else(|| CoreError::InvalidConfig("raw outbound missing 'settings'".to_string()))?;
 
-    if let Some(first) = settings
+    let replaced_domain = if let Some(first) = settings
         .get_mut("vnext")
         .and_then(Value::as_array_mut)
         .and_then(|arr| arr.first_mut())
         .and_then(Value::as_object_mut)
     {
+        let prev = take_domain(first, "address");
         first.insert("address".to_string(), addr_val);
         first.insert("port".to_string(), port_val);
-        return Ok(());
-    }
-    if let Some(first) = settings
+        prev
+    } else if let Some(first) = settings
         .get_mut("servers")
         .and_then(Value::as_array_mut)
         .and_then(|arr| arr.first_mut())
         .and_then(Value::as_object_mut)
     {
+        let prev = take_domain(first, "address");
         first.insert("address".to_string(), addr_val);
         first.insert("port".to_string(), port_val);
-        return Ok(());
-    }
-    if settings.contains_key("address") {
+        prev
+    } else if settings.contains_key("address") {
+        let prev = take_domain(settings, "address");
         settings.insert("address".to_string(), addr_val);
         settings.insert("port".to_string(), port_val);
-        return Ok(());
-    }
-    if let Some(first) = settings
+        prev
+    } else if let Some(first) = settings
         .get_mut("peers")
         .and_then(Value::as_array_mut)
         .and_then(|arr| arr.first_mut())
@@ -185,12 +233,17 @@ fn patch_outbound_destination(
             IpAddr::V6(v6) => format!("[{v6}]:{port}"),
         };
         first.insert("endpoint".to_string(), Value::String(endpoint));
-        return Ok(());
-    }
+        None
+    } else {
+        return Err(CoreError::InvalidConfig(
+            "could not locate destination address inside raw outbound settings (expected vnext[0], servers[0], peers[0].endpoint, or address)".to_string(),
+        ));
+    };
 
-    Err(CoreError::InvalidConfig(
-        "could not locate destination address inside raw outbound settings (expected vnext[0], servers[0], peers[0].endpoint, or address)".to_string(),
-    ))
+    if let Some(domain) = replaced_domain {
+        promote_domain_if_missing(obj, &domain);
+    }
+    Ok(())
 }
 
 /// Converts a parsed [`ProxyEndpoint`] into a standalone Xray outbound JSON object.
@@ -339,6 +392,7 @@ fn build_stream_settings(ep: &ProxyEndpoint, ctx: &ProbeContext) -> CoreResult<V
     let finalmask_raw = ep
         .finalmask
         .as_deref()
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| ctx.options.get("finalmask").map(String::as_str));
     if let Some(raw) = finalmask_raw.map(str::trim).filter(|s| !s.is_empty()) {
         stream.insert("finalmask".to_string(), parse_finalmask_value(raw)?);
@@ -353,7 +407,11 @@ fn build_stream_settings(ep: &ProxyEndpoint, ctx: &ProbeContext) -> CoreResult<V
 
 fn build_tls_settings(ep: &ProxyEndpoint, ctx: &ProbeContext) -> Value {
     let mut tls = Map::new();
-    let sni = ep.sni.as_deref().or(ctx.sni.as_deref());
+    let sni = ep
+        .sni
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(ctx.sni.as_deref());
     if let Some(name) = sni.filter(|s| !s.trim().is_empty()) {
         tls.insert("serverName".to_string(), Value::String(name.to_string()));
     }
@@ -361,6 +419,7 @@ fn build_tls_settings(ep: &ProxyEndpoint, ctx: &ProbeContext) -> Value {
     let fp = ep
         .fingerprint
         .as_deref()
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| ctx.options.get("tls_fingerprint").map(String::as_str));
     if let Some(name) = fp.filter(|s| !s.trim().is_empty()) {
         tls.insert("fingerprint".to_string(), Value::String(name.to_string()));
@@ -369,6 +428,7 @@ fn build_tls_settings(ep: &ProxyEndpoint, ctx: &ProbeContext) -> Value {
     let alpn_raw = ep
         .alpn
         .as_deref()
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| ctx.options.get("alpn").map(String::as_str));
     if let Some(raw) = alpn_raw {
         let items: Vec<Value> = raw
@@ -385,6 +445,7 @@ fn build_tls_settings(ep: &ProxyEndpoint, ctx: &ProbeContext) -> Value {
     let cs = ep
         .cipher_suites
         .as_deref()
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| ctx.options.get("cipher_suites").map(String::as_str));
     if let Some(suites) = cs.filter(|s| !s.trim().is_empty()) {
         tls.insert(
@@ -406,7 +467,11 @@ fn build_tls_settings(ep: &ProxyEndpoint, ctx: &ProbeContext) -> Value {
 
 fn build_reality_settings(ep: &ProxyEndpoint, ctx: &ProbeContext) -> Value {
     let mut r = Map::new();
-    let sni = ep.sni.as_deref().or(ctx.sni.as_deref());
+    let sni = ep
+        .sni
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(ctx.sni.as_deref());
     if let Some(name) = sni.filter(|s| !s.trim().is_empty()) {
         r.insert("serverName".to_string(), Value::String(name.to_string()));
     }
@@ -528,6 +593,39 @@ mod tests {
         assert_eq!(
             out["streamSettings"]["wsSettings"]["headers"]["Host"],
             "host.example.org"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn raw_config_skips_freedom_and_promotes_domain_sni() -> CoreResult<()> {
+        let full = json!({
+            "outbounds": [
+                { "tag": "direct", "protocol": "freedom" },
+                {
+                    "protocol": "vless",
+                    "settings": { "address": "cdn.example.org", "port": 443, "id": "u1" },
+                    "streamSettings": { "network": "ws", "security": "tls", "tlsSettings": {}, "wsSettings": {} }
+                }
+            ]
+        });
+        let slots = [PoolSlot {
+            index: 0,
+            local_port: 27000,
+            ip: IpAddr::V4(Ipv4Addr::new(104, 16, 1, 5)),
+            remote_port: 443,
+        }];
+        let cfg = build_pooled_config_from_raw(&full, &slots)?;
+        let out = &cfg["outbounds"][0];
+        assert_eq!(out["protocol"], "vless");
+        assert_eq!(out["settings"]["address"], "104.16.1.5");
+        assert_eq!(
+            out["streamSettings"]["tlsSettings"]["serverName"],
+            "cdn.example.org"
+        );
+        assert_eq!(
+            out["streamSettings"]["wsSettings"]["headers"]["Host"],
+            "cdn.example.org"
         );
         Ok(())
     }

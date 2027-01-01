@@ -13,6 +13,7 @@ use crate::tls_util::{
 };
 
 const MAX_TRACE_BODY: usize = 16 * 1024;
+const USER_AGENT: &str = concat!("ProbeForge/", env!("CARGO_PKG_VERSION"));
 
 /// Keep-Alive HTTP/1.1 edge verification probe (default path: `/cdn-cgi/trace`).
 ///
@@ -108,9 +109,10 @@ impl Probe for EdgeTraceProbe {
         let host = format_host_header(candidate, ctx);
         let path = trace_path(ctx);
         let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: ProbeForge/0.1\r\nConnection: keep-alive\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nConnection: keep-alive\r\n\r\n"
         );
         let samples_target = ctx.sample_count.max(1);
+        let mut samples_attempted: usize = 0;
         let mut rtts: Vec<f64> = Vec::with_capacity(samples_target);
         let mut last_error: Option<String> = None;
 
@@ -118,6 +120,7 @@ impl Probe for EdgeTraceProbe {
             if ctx.cancel.is_cancelled() {
                 return Err(CoreError::Cancelled);
             }
+            samples_attempted += 1;
             let started = Instant::now();
             if let Err(err) = tokio::time::timeout(ctx.timeout, stream.write_all(req.as_bytes()))
                 .await
@@ -150,8 +153,32 @@ impl Probe for EdgeTraceProbe {
                 }
                 if parsed.pop_code.is_some() || parsed.country.is_some() || !parsed.extra.is_empty()
                 {
-                    metrics.edge = Some(parsed);
+                    let edge = metrics.edge.get_or_insert_with(Default::default);
+                    if edge.provider.is_none() {
+                        edge.provider = parsed.provider;
+                    }
+                    if parsed.pop_code.is_some() {
+                        edge.pop_code = parsed.pop_code;
+                    }
+                    if parsed.country.is_some() {
+                        edge.country = parsed.country;
+                    }
+                    if edge.http_version.is_none() {
+                        edge.http_version = parsed.http_version;
+                    }
+                    if edge.tls_version.is_none() {
+                        edge.tls_version = parsed.tls_version;
+                    }
+                    edge.extra.extend(parsed.extra);
                 }
+            }
+            // Honor server-requested `Connection: close` so it is never counted as a drop.
+            let server_closing = resp
+                .headers
+                .get("connection")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("close"));
+            if server_closing {
+                break;
             }
         }
 
@@ -164,7 +191,8 @@ impl Probe for EdgeTraceProbe {
         }
 
         let (p50, p95, jitter) = compute_latency_stats(&rtts);
-        let drop_rate = (samples_target - rtts.len()) as f64 / samples_target as f64;
+        let denom = samples_attempted.max(1);
+        let drop_rate = (denom.saturating_sub(rtts.len())) as f64 / denom as f64;
         metrics.http_p50_ms = Some(p50);
         metrics.http_p95_ms = Some(p95);
         metrics.jitter_ms = Some(jitter);

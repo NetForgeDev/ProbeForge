@@ -1073,6 +1073,12 @@ impl ScannerPlugin for WarpPlugin {
         };
         Ok(Some(out))
     }
+
+    fn sanitize_settings_for_history(&self, settings: &Value) -> Value {
+        serde_json::from_value::<WarpSettings>(settings.clone())
+            .map(|s| serde_json::to_value(s.sanitized_for_history()).unwrap_or_else(|_| json!({})))
+            .unwrap_or_else(|_| json!({}))
+    }
 }
 
 /// Helper re-exported for UI generators calling the plugin crate directly.

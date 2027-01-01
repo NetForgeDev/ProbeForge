@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +28,29 @@ pub enum OutboundTemplate {
 }
 
 const STARTUP_DEADLINE: Duration = Duration::from_secs(10);
+const USER_AGENT: &str = concat!("ProbeForge/", env!("CARGO_PKG_VERSION"));
+
+/// Writes sensitive temporary core configs with owner-only permissions on Unix.
+pub(crate) async fn write_private_file(path: &Path, bytes: &[u8]) -> CoreResult<()> {
+    #[cfg(unix)]
+    {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .await?;
+        file.write_all(bytes).await?;
+        file.flush().await?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::fs::write(path, bytes).await?;
+        Ok(())
+    }
+}
 
 /// Removes temporary generated Xray configs automatically when dropped.
 pub(crate) struct TempConfigGuard(pub(crate) PathBuf);
@@ -143,7 +166,7 @@ impl ProxyEngine for XrayPatternihaEngine {
 
             let cfg_path = unique_config_path(batch_idx);
             let _guard = TempConfigGuard(cfg_path.clone());
-            tokio::fs::write(&cfg_path, config_bytes).await?;
+            write_private_file(&cfg_path, &config_bytes).await?;
 
             let mut cmd = Command::new(&self.binary_path);
             cmd.args(["run", "-c"])
@@ -159,7 +182,7 @@ impl ProxyEngine for XrayPatternihaEngine {
                 .spawn()
                 .map_err(|e| CoreError::Engine(format!("failed to launch Xray: {e}")))?;
 
-            let ready = wait_for_ports(&mut child, &ports, STARTUP_DEADLINE, ctx).await;
+            let ready = wait_for_ports(&mut child, &ports, STARTUP_DEADLINE, ctx, "Xray").await;
             if let Err(err) = ready {
                 let _ = child.kill().await;
                 return Err(err);
@@ -289,6 +312,7 @@ pub(crate) async fn wait_for_ports(
     ports: &[u16],
     deadline_dur: Duration,
     ctx: &ProbeContext,
+    core_name: &str,
 ) -> CoreResult<()> {
     let deadline = Instant::now() + deadline_dur;
     let mut pending: Vec<u16> = ports.to_vec();
@@ -299,9 +323,9 @@ pub(crate) async fn wait_for_ports(
         if let Ok(Some(status)) = child.try_wait() {
             let detail = read_child_output(child).await;
             let msg = if detail.is_empty() {
-                format!("Xray exited early with status {status}")
+                format!("{core_name} exited early with status {status}")
             } else {
-                format!("Xray exited early ({status}): {detail}")
+                format!("{core_name} exited early ({status}): {detail}")
             };
             return Err(CoreError::Engine(msg));
         }
@@ -320,12 +344,12 @@ pub(crate) async fn wait_for_ports(
             let detail = read_child_output(child).await;
             let msg = if detail.is_empty() {
                 format!(
-                    "Xray inbound(s) {:?} did not become ready within {} ms",
+                    "{core_name} inbound(s) {:?} did not become ready within {} ms",
                     pending,
                     deadline_dur.as_millis()
                 )
             } else {
-                format!("Xray startup timeout: {detail}")
+                format!("{core_name} startup timeout: {detail}")
             };
             return Err(CoreError::Engine(msg));
         }
@@ -353,7 +377,8 @@ fn parse_https_target(url: &str) -> CoreResult<HttpTarget> {
         443
     };
 
-    let (authority, path) = match rest.find('/') {
+    let (authority, path) = match rest.find(['/', '?']) {
+        Some(idx) if rest.as_bytes()[idx] == b'?' => (&rest[..idx], format!("/{}", &rest[idx..])),
         Some(idx) => (&rest[..idx], rest[idx..].to_string()),
         None => (rest, "/".to_string()),
     };
@@ -374,21 +399,41 @@ fn parse_https_target(url: &str) -> CoreResult<HttpTarget> {
     Ok(HttpTarget { host, port, path })
 }
 
+async fn socks5_io<T, F>(ctx: &ProbeContext, label: &str, fut: F) -> CoreResult<T>
+where
+    F: std::future::Future<Output = std::io::Result<T>>,
+{
+    tokio::select! {
+        _ = ctx.cancel.cancelled() => Err(CoreError::Cancelled),
+        res = tokio::time::timeout(ctx.timeout, fut) => {
+            res.map_err(|_| CoreError::Timeout(ctx.timeout.as_millis() as u64))?
+                .map_err(|e| CoreError::Network(format!("{label}: {e}")))
+        }
+    }
+}
+
 async fn socks5_tls_connect(
     socks_port: u16,
     target: &HttpTarget,
     ctx: &ProbeContext,
 ) -> CoreResult<TlsStream<TcpStream>> {
     let socks_addr = SocketAddr::from(([127, 0, 0, 1], socks_port));
-    let mut tcp = tokio::time::timeout(ctx.timeout, TcpStream::connect(socks_addr))
-        .await
-        .map_err(|_| CoreError::Timeout(ctx.timeout.as_millis() as u64))?
-        .map_err(|e| CoreError::Network(format!("socks5 dial failed: {e}")))?;
+    let mut tcp = socks5_io(ctx, "socks5 dial failed", TcpStream::connect(socks_addr)).await?;
 
     // RFC 1928 greeting (no-auth).
-    tcp.write_all(&[0x05, 0x01, 0x00]).await?;
+    socks5_io(
+        ctx,
+        "socks5 greeting write failed",
+        tcp.write_all(&[0x05, 0x01, 0x00]),
+    )
+    .await?;
     let mut greet_reply = [0u8; 2];
-    tcp.read_exact(&mut greet_reply).await?;
+    socks5_io(
+        ctx,
+        "socks5 greeting read failed",
+        tcp.read_exact(&mut greet_reply),
+    )
+    .await?;
     if greet_reply != [0x05, 0x00] {
         return Err(CoreError::Engine("socks5 greeting rejected".to_string()));
     }
@@ -403,10 +448,10 @@ async fn socks5_tls_connect(
     req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, host_bytes.len() as u8]);
     req.extend_from_slice(host_bytes);
     req.extend_from_slice(&target.port.to_be_bytes());
-    tcp.write_all(&req).await?;
+    socks5_io(ctx, "socks5 connect write failed", tcp.write_all(&req)).await?;
 
     let mut head = [0u8; 4];
-    tcp.read_exact(&mut head).await?;
+    socks5_io(ctx, "socks5 connect read failed", tcp.read_exact(&mut head)).await?;
     if head[1] != 0x00 {
         return Err(CoreError::Network(format!(
             "socks5 connect failed (rep={})",
@@ -417,17 +462,22 @@ async fn socks5_tls_connect(
     match head[3] {
         0x01 => {
             let mut skip = [0u8; 6];
-            tcp.read_exact(&mut skip).await?;
+            socks5_io(ctx, "socks5 reply read failed", tcp.read_exact(&mut skip)).await?;
         }
         0x04 => {
             let mut skip = [0u8; 18];
-            tcp.read_exact(&mut skip).await?;
+            socks5_io(ctx, "socks5 reply read failed", tcp.read_exact(&mut skip)).await?;
         }
         0x03 => {
             let mut len = [0u8; 1];
-            tcp.read_exact(&mut len).await?;
+            socks5_io(
+                ctx,
+                "socks5 reply len read failed",
+                tcp.read_exact(&mut len),
+            )
+            .await?;
             let mut skip = vec![0u8; len[0] as usize + 2];
-            tcp.read_exact(&mut skip).await?;
+            socks5_io(ctx, "socks5 reply read failed", tcp.read_exact(&mut skip)).await?;
         }
         other => {
             return Err(CoreError::Network(format!("unknown socks5 atyp={other}")));
@@ -438,11 +488,12 @@ async fn socks5_tls_connect(
     let sni = ServerName::try_from(target.host.clone()).map_err(|e| {
         CoreError::InvalidConfig(format!("invalid TLS host '{}': {e}", target.host))
     })?;
-    let stream = tokio::time::timeout(ctx.timeout, TlsConnector::from(tls_cfg).connect(sni, tcp))
-        .await
-        .map_err(|_| CoreError::Timeout(ctx.timeout.as_millis() as u64))?
-        .map_err(|e| CoreError::Network(format!("tunnel TLS handshake failed: {e}")))?;
-    Ok(stream)
+    socks5_io(
+        ctx,
+        "tunnel TLS handshake failed",
+        TlsConnector::from(tls_cfg).connect(sni, tcp),
+    )
+    .await
 }
 
 pub(crate) async fn probe_through_socks(
@@ -453,7 +504,7 @@ pub(crate) async fn probe_through_socks(
     let target = parse_https_target(url_204)?;
     let mut stream = socks5_tls_connect(socks_port, &target, ctx).await?;
     let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: ProbeForge/0.1\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nConnection: close\r\n\r\n",
         target.path, target.host
     );
     let started = Instant::now();
@@ -509,7 +560,7 @@ async fn probe_cf_trace_through_socks(
         path: "/cdn-cgi/trace".to_string(),
     };
     let mut stream = socks5_tls_connect(socks_port, &target, ctx).await.ok()?;
-    let req = "GET /cdn-cgi/trace HTTP/1.1\r\nHost: cp.cloudflare.com\r\nUser-Agent: ProbeForge\r\nConnection: close\r\n\r\n";
+    let req = format!("GET /cdn-cgi/trace HTTP/1.1\r\nHost: cp.cloudflare.com\r\nUser-Agent: {USER_AGENT}\r\nConnection: close\r\n\r\n");
     tokio::time::timeout(ctx.timeout, stream.write_all(req.as_bytes()))
         .await
         .ok()?

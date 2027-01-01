@@ -11,6 +11,7 @@ use crate::tls_util::{connect_tls, read_http_response};
 const MAX_WS_HANDSHAKE_BODY: usize = 4 * 1024;
 // Valid RFC 6455 16-byte base64 Sec-WebSocket-Key used for upgrade verification.
 const WS_PROBE_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+const USER_AGENT: &str = concat!("ProbeForge/", env!("CARGO_PKG_VERSION"));
 
 /// Verifies an HTTP/1.1 WebSocket Upgrade (`101 Switching Protocols`) without needing a UUID.
 #[derive(Debug, Default)]
@@ -71,7 +72,7 @@ impl Probe for WsUpgradeProbe {
              Connection: Upgrade\r\n\
              Sec-WebSocket-Key: {WS_PROBE_KEY}\r\n\
              Sec-WebSocket-Version: 13\r\n\
-             User-Agent: ProbeForge/0.1\r\n\r\n"
+             User-Agent: {USER_AGENT}\r\n\r\n"
         );
 
         let write_res = tokio::time::timeout(ctx.timeout, stream.write_all(req.as_bytes()))

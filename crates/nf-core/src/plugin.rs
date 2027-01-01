@@ -226,6 +226,11 @@ pub trait ScannerPlugin: Send + Sync {
     ) -> CoreResult<Option<String>> {
         Ok(None)
     }
+
+    /// Returns a copy of `settings` safe to persist in SQLite scan history (secrets removed).
+    fn sanitize_settings_for_history(&self, settings: &Value) -> Value {
+        settings.clone()
+    }
 }
 
 #[cfg(test)]

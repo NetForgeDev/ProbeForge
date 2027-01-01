@@ -60,13 +60,21 @@ pub async fn select_best_domain(
                     res.ok()?.ok()?
                 }
             };
-            let addr = addrs.into_iter().next()?;
-            let tcp = tokio::select! {
-                _ = token.cancelled() => return None,
-                res = tokio::time::timeout(timeout, TcpStream::connect(addr)) => {
-                    res.ok()?.ok()?
+            let mut tcp = None;
+            for addr in addrs.into_iter().take(4) {
+                if token.is_cancelled() {
+                    return None;
                 }
-            };
+                let attempt = tokio::select! {
+                    _ = token.cancelled() => return None,
+                    res = tokio::time::timeout(timeout, TcpStream::connect(addr)) => res,
+                };
+                if let Ok(Ok(stream)) = attempt {
+                    tcp = Some(stream);
+                    break;
+                }
+            }
+            let tcp = tcp?;
             let sni = ServerName::try_from(domain.clone()).ok()?;
             let tls_res = tokio::select! {
                 _ = token.cancelled() => return None,
@@ -84,7 +92,13 @@ pub async fn select_best_domain(
     }
 
     let mut best: Option<SelectedDomain> = None;
-    while let Some(joined) = set.join_next().await {
+    while let Some(joined) = tokio::select! {
+        _ = cancel.cancelled() => {
+            set.abort_all();
+            None
+        }
+        next = set.join_next() => next,
+    } {
         if let Ok(Some(found)) = joined {
             let is_faster = best.as_ref().is_none_or(|cur| found.rtt_ms < cur.rtt_ms);
             if is_faster {

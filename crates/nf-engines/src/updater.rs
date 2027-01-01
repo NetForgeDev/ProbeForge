@@ -110,6 +110,8 @@ where
 
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| CoreError::Engine(format!("failed to build HTTP client: {e}")))?;
 
@@ -164,12 +166,11 @@ where
 
     let binary_path = dest_dir.join(bin_name);
     if asset.name.to_ascii_lowercase().ends_with(".zip") {
-        let bytes_for_unzip = archive_bytes.to_vec();
         let out_path = binary_path.clone();
         let bin_name_owned = bin_name.to_string();
 
         let extract_res = tokio::task::spawn_blocking(move || {
-            extract_binary_from_zip(&bytes_for_unzip, &bin_name_owned, &out_path)
+            extract_binary_from_zip(&archive_bytes, &bin_name_owned, &out_path)
         })
         .await
         .map_err(|e| CoreError::Engine(format!("unzip worker panicked: {e}")))?;

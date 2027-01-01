@@ -69,6 +69,19 @@ impl Scorer for WeightedScorer {
             return 0.0;
         }
 
+        // Keep L4-only fallback hits strictly ranked below full-probe candidates.
+        let is_l4_only =
+            !result.verified_by_core && result.candidate.tags.iter().any(|t| t == "l4_only");
+        if is_l4_only {
+            let tcp_score = result
+                .metrics
+                .tcp_rtt_ms
+                .filter(|&v| v >= 0.0)
+                .map(|v| 20.0 / (1.0 + v / 150.0))
+                .unwrap_or(0.0);
+            return tcp_score.clamp(0.0, 20.0);
+        }
+
         let dl = result
             .metrics
             .core_download_mbps
@@ -141,5 +154,26 @@ mod tests {
         });
         res.failure_reason = Some("timeout".to_string());
         assert_eq!(scorer.score(&res), 0.0);
+    }
+
+    #[test]
+    fn l4_only_candidate_never_outscores_full_probe_hit() {
+        let scorer = WeightedScorer::new("balanced", ScoreWeights::balanced());
+        let mut l4_only = sample_result(ProbeMetrics {
+            tcp_rtt_ms: Some(15.0),
+            ..ProbeMetrics::default()
+        });
+        l4_only.candidate.tags.push("l4_only".to_string());
+
+        let working = sample_result(ProbeMetrics {
+            http_p50_ms: Some(280.0),
+            jitter_ms: Some(25.0),
+            drop_rate: Some(0.1),
+            download_mbps: Some(2.0),
+            upload_mbps: Some(1.0),
+            ..ProbeMetrics::default()
+        });
+        assert!(scorer.score(&working) > scorer.score(&l4_only));
+        assert!(scorer.score(&l4_only) <= 20.0);
     }
 }

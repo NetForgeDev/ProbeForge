@@ -548,18 +548,10 @@ async fn run_plugin(
         match execute_plugin(&registry, &plugin_id, &settings, host).await {
             Ok(results) => {
                 if !results.is_empty() {
-                    let mut history_settings = if plugin_id == plugin_warp::WARP_PLUGIN_ID {
-                        serde_json::from_value::<plugin_warp::models::WarpSettings>(
-                            settings.clone(),
-                        )
-                        .map(|s| {
-                            serde_json::to_value(s.sanitized_for_history())
-                                .unwrap_or_else(|_| settings.clone())
-                        })
-                        .unwrap_or_else(|_| settings.clone())
-                    } else {
-                        settings.clone()
-                    };
+                    let mut history_settings = registry
+                        .get(&plugin_id)
+                        .map(|p| p.sanitize_settings_for_history(&settings))
+                        .unwrap_or_else(|| settings.clone());
                     // Automatically redact any top-level `SettingFieldKind::Secret` key for all plugins.
                     if let (Some(plugin), Some(obj)) =
                         (registry.get(&plugin_id), history_settings.as_object_mut())
@@ -623,9 +615,17 @@ fn main() {
                 .app_data_dir()
                 .map(|d| d.join("probeforge.db"))
                 .unwrap_or_else(|_| PathBuf::from("probeforge.db"));
-            let storage = SqliteStorage::open(&db_path)
-                .or_else(|_| SqliteStorage::in_memory())
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+            let storage = match SqliteStorage::open(&db_path) {
+                Ok(db) => db,
+                Err(err) => {
+                    eprintln!(
+                        "warning: failed to open SQLite database at '{}': {err}; falling back to in-memory storage",
+                        db_path.display()
+                    );
+                    SqliteStorage::in_memory()
+                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?
+                }
+            };
             app.manage(AppState {
                 active_cancel: Mutex::new(None),
                 active_scan_id: AtomicU64::new(0),

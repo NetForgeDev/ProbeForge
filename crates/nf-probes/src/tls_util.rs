@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use nf_core::{CoreError, CoreResult, EdgeMeta, ProbeContext, TargetCandidate};
@@ -61,27 +61,60 @@ impl ServerCertVerifier for NoCertificateVerifier {
     }
 }
 
-/// Builds a pure-Rust `ring`-backed TLS client configuration without mutating global state.
-pub fn build_tls_config(alpn: &[&str], allow_insecure: bool) -> CoreResult<Arc<ClientConfig>> {
-    let provider = Arc::new(crypto_provider());
-    let builder = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| CoreError::Network(format!("tls protocol init failed: {e}")))?;
+fn cached_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    PROVIDER.get_or_init(|| Arc::new(crypto_provider())).clone()
+}
 
-    let mut config = if allow_insecure {
-        builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoCertificateVerifier))
-            .with_no_client_auth()
-    } else {
-        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        builder.with_root_certificates(roots).with_no_client_auth()
+fn cached_root_store() -> RootCertStore {
+    static ROOTS: OnceLock<RootCertStore> = OnceLock::new();
+    ROOTS
+        .get_or_init(|| RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()))
+        .clone()
+}
+
+/// Builds a pure-Rust `ring`-backed TLS client configuration reusing cached roots & provider.
+pub fn build_tls_config(alpn: &[&str], allow_insecure: bool) -> CoreResult<Arc<ClientConfig>> {
+    let build_fresh = || -> CoreResult<Arc<ClientConfig>> {
+        let builder = ClientConfig::builder_with_provider(cached_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| CoreError::Network(format!("tls protocol init failed: {e}")))?;
+        let mut config = if allow_insecure {
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoCertificateVerifier))
+                .with_no_client_auth()
+        } else {
+            builder
+                .with_root_certificates(cached_root_store())
+                .with_no_client_auth()
+        };
+        if !alpn.is_empty() {
+            config.alpn_protocols = alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
+        }
+        Ok(Arc::new(config))
     };
 
-    if !alpn.is_empty() {
-        config.alpn_protocols = alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
+    // Fast path for the two hot-loop ALPN profiles without reallocating every connection.
+    match (allow_insecure, alpn) {
+        (false, ["http/1.1"]) => {
+            static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+            if let Some(c) = CFG.get() {
+                return Ok(c.clone());
+            }
+            let built = build_fresh()?;
+            Ok(CFG.get_or_init(|| built).clone())
+        }
+        (false, ["h2", "http/1.1"]) => {
+            static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+            if let Some(c) = CFG.get() {
+                return Ok(c.clone());
+            }
+            let built = build_fresh()?;
+            Ok(CFG.get_or_init(|| built).clone())
+        }
+        _ => build_fresh(),
     }
-    Ok(Arc::new(config))
 }
 
 /// Determines whether insecure certificates were explicitly enabled in `ctx`.
@@ -416,6 +449,13 @@ pub async fn stream_http_download<S: AsyncRead + AsyncWrite + Unpin>(
                 if !headers_done {
                     head_buf.extend_from_slice(&buf[..n]);
                     if let Some(pos) = find_subslice(&head_buf, b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&head_buf[..pos]);
+                        let (status, _) = parse_http_head(&head)?;
+                        if !(200..300).contains(&status) {
+                            return Err(CoreError::Network(format!(
+                                "download endpoint returned HTTP {status}"
+                            )));
+                        }
                         headers_done = true;
                         transfer_started = Some(Instant::now());
                         total_bytes = total_bytes.saturating_add(head_buf.len() - (pos + 4));

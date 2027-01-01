@@ -27,7 +27,7 @@ fn split_http_target(url: &str) -> CoreResult<(String, String)> {
         .or_else(|| trimmed.strip_prefix("http://"))
         .ok_or_else(|| CoreError::InvalidConfig(format!("invalid throughput URL: '{trimmed}'")))?;
 
-    let (authority, rest) = match without_scheme.find('/') {
+    let (authority, rest) = match without_scheme.find(['/', '?']) {
         Some(idx) => (&without_scheme[..idx], &without_scheme[idx..]),
         None => (without_scheme, "/"),
     };

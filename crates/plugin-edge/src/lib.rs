@@ -347,6 +347,15 @@ impl ScannerPlugin for EdgePlugin {
             })?;
         Ok(Some(ShareUriExporter::from_uri(raw_uri)?.export(results)?))
     }
+
+    fn sanitize_settings_for_history(&self, settings: &Value) -> Value {
+        let mut copy = settings.clone();
+        if let Some(core) = copy.get_mut("core").and_then(Value::as_object_mut) {
+            core.remove("test_uri");
+            core.remove("raw_outbound_json");
+        }
+        copy
+    }
 }
 
 #[cfg(test)]
@@ -372,5 +381,17 @@ mod tests {
         settings.core.raw_outbound_json = None;
         let val = serde_json::to_value(settings).unwrap_or_else(|_| json!({}));
         assert!(plugin.validate_settings(&val).is_err());
+    }
+
+    #[test]
+    fn sanitize_settings_strips_proxy_secrets() {
+        let plugin = EdgePlugin::new();
+        let mut settings = ScanSettings::default();
+        settings.core.test_uri = Some("vless://secret@example.com:443".to_string());
+        settings.core.raw_outbound_json = Some(r#"{"protocol":"vless"}"#.to_string());
+        let raw = serde_json::to_value(settings).unwrap_or_else(|_| json!({}));
+        let clean = plugin.sanitize_settings_for_history(&raw);
+        assert!(clean["core"].get("test_uri").is_none());
+        assert!(clean["core"].get("raw_outbound_json").is_none());
     }
 }

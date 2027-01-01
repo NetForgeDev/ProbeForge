@@ -413,7 +413,8 @@ impl ScanOrchestrator {
         let stop_after = self.settings.stop_after_n;
 
         let mut seen: HashSet<(IpAddr, u16)> = candidates.iter().map(|c| (c.ip, c.port)).collect();
-        let mut expanded_subnets: HashSet<String> = HashSet::new();
+        let mut expanded_subnets: HashSet<(String, u16)> = HashSet::new();
+        let mut l4_core_candidates: Vec<ScanResult> = Vec::new();
         let mut queue: VecDeque<TargetCandidate> = candidates.into();
         let mut limiter = if self.settings.whitelist_hunt {
             AimdLimiter::fixed(self.settings.initial_concurrency)
@@ -530,7 +531,8 @@ impl ScanOrchestrator {
                 }
                 if expand_neighbors
                     && res.passed_stages.contains(&ProbeStage::L4)
-                    && expanded_subnets.insert(res.candidate.subnet_key.clone())
+                    && expanded_subnets
+                        .insert((res.candidate.subnet_key.clone(), res.candidate.port))
                 {
                     let added = queue_ipv4_neighbors(
                         res.candidate.ip,
@@ -555,22 +557,20 @@ impl ScanOrchestrator {
                 }
                 res.score = self.scorer.score(&res);
                 if let Some(ref tx) = core_tx {
-                    if *core_submitted < core_submit_limit {
-                        match tx.try_send(res.clone()) {
-                            Ok(()) => {
-                                *core_submitted = core_submitted.saturating_add(1);
-                                if let Some(ref c) = core_counters {
-                                    c.submitted.store(
-                                        *core_submitted,
-                                        std::sync::atomic::Ordering::Relaxed,
-                                    );
-                                }
-                            }
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                *core_dropped = core_dropped.saturating_add(1);
-                            }
-                            Err(mpsc::error::TrySendError::Closed(_)) => {}
+                    let is_l4_only = res.candidate.tags.iter().any(|t| t == "l4_only");
+                    if is_l4_only {
+                        // Defer L4-only fallbacks so they never starve full-probe hits in Xray's quota.
+                        if l4_core_candidates.len() < core_submit_limit.min(250) {
+                            l4_core_candidates.push(res.clone());
                         }
+                    } else if *core_submitted < core_submit_limit {
+                        let _ = submit_to_core(
+                            tx,
+                            res.clone(),
+                            core_counters,
+                            core_submitted,
+                            core_dropped,
+                        );
                     }
                 }
                 passed.push(res.clone());
@@ -655,6 +655,19 @@ impl ScanOrchestrator {
             c.apply_to(&mut final_prog);
         }
         flush_updates(event_tx, &mut pending_batch, final_prog).await;
+        if let Some(ref tx) = core_tx {
+            if *core_submitted < core_submit_limit && !l4_core_candidates.is_empty() {
+                l4_core_candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+                for item in l4_core_candidates {
+                    if *core_submitted >= core_submit_limit {
+                        break;
+                    }
+                    if !submit_to_core(tx, item, core_counters, core_submitted, core_dropped) {
+                        break;
+                    }
+                }
+            }
+        }
         if passed.is_empty() && !failure_reasons.is_empty() {
             let mut ranked: Vec<(String, usize)> = failure_reasons.into_iter().collect();
             ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
@@ -688,19 +701,41 @@ impl ScanOrchestrator {
         }
 
         let count = self.settings.recheck_top_n.min(passed.len());
-        let mut to_recheck: Vec<ScanResult> = passed.drain(..count).collect();
+        let to_recheck: Vec<ScanResult> = passed.drain(..count).collect();
         let mut verified = Vec::with_capacity(to_recheck.len());
+        let mut pending = VecDeque::from(to_recheck);
+        let mut set: JoinSet<CoreResult<(ScanResult, bool)>> = JoinSet::new();
+        let max_parallel = self.settings.min_concurrency.clamp(1, 8);
 
-        for prev in to_recheck.drain(..) {
-            let (fresh, _) = run_candidate(
-                prev.candidate.clone(),
-                &self.probes,
-                ctx,
-                self.settings.allow_l4_only_fallback,
-            )
-            .await?;
-            if fresh.failure_reason.is_none() {
-                verified.push(fresh);
+        loop {
+            while set.len() < max_parallel {
+                let Some(prev) = pending.pop_front() else {
+                    break;
+                };
+                let probes = self.probes.clone();
+                let probe_ctx = ctx.clone();
+                let allow_l4 = self.settings.allow_l4_only_fallback;
+                set.spawn(async move {
+                    run_candidate(prev.candidate, &probes, &probe_ctx, allow_l4).await
+                });
+            }
+            if set.is_empty() && pending.is_empty() {
+                break;
+            }
+            let joined = tokio::select! {
+                _ = ctx.cancel.cancelled() => {
+                    set.abort_all();
+                    return Err(CoreError::Cancelled);
+                }
+                res = set.join_next() => res,
+            };
+            if let Some(Ok(Ok((fresh, _)))) = joined {
+                if fresh.failure_reason.is_none() {
+                    verified.push(fresh);
+                }
+            } else if let Some(Ok(Err(CoreError::Cancelled))) = joined {
+                set.abort_all();
+                return Err(CoreError::Cancelled);
             }
         }
 
@@ -714,14 +749,42 @@ impl ScanOrchestrator {
             res.score = self.scorer.score(res);
         }
         results.sort_by(|a, b| {
+            let a_l4 = !a.verified_by_core && a.candidate.tags.iter().any(|t| t == "l4_only");
+            let b_l4 = !b.verified_by_core && b.candidate.tags.iter().any(|t| t == "l4_only");
             b.verified_by_core
                 .cmp(&a.verified_by_core)
+                .then_with(|| a_l4.cmp(&b_l4))
                 .then_with(|| b.score.total_cmp(&a.score))
         });
     }
 }
 
 /// Truncates `results` to `max_kept` while never dropping `verified_by_core` entries.
+/// Submits a candidate into the streaming core queue; returns `false` when the receiver closed.
+fn submit_to_core(
+    tx: &mpsc::Sender<ScanResult>,
+    item: ScanResult,
+    core_counters: &Option<Arc<CoreLiveCounters>>,
+    core_submitted: &mut usize,
+    core_dropped: &mut usize,
+) -> bool {
+    match tx.try_send(item) {
+        Ok(()) => {
+            *core_submitted = core_submitted.saturating_add(1);
+            if let Some(ref c) = core_counters {
+                c.submitted
+                    .store(*core_submitted, std::sync::atomic::Ordering::Relaxed);
+            }
+            true
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            *core_dropped = core_dropped.saturating_add(1);
+            true
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
 fn truncate_protecting_verified(results: &mut Vec<ScanResult>, max_kept: usize) {
     let ok_count = results.iter().filter(|r| r.verified_by_core).count();
     let keep = max_kept.max(ok_count);

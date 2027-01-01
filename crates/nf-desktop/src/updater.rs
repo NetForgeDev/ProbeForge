@@ -155,10 +155,12 @@ pub async fn download_app_update(
     expected_sha256: Option<&str>,
 ) -> Result<String, String> {
     let url = download_url.trim();
-    if !url.starts_with("https://github.com/")
-        && !url.starts_with("https://objects.githubusercontent.com/")
+    let allowed_repo = format!("https://github.com/{REPO_SLUG}/releases/download/");
+    if !url.starts_with(&allowed_repo) && !url.starts_with("https://objects.githubusercontent.com/")
     {
-        return Err("update download URL must come from GitHub Releases".to_string());
+        return Err(
+            "update download URL must come from NetForgeDev/ProbeForge GitHub Releases".to_string(),
+        );
     }
 
     let safe_name = std::path::Path::new(asset_name)
@@ -169,6 +171,8 @@ pub async fn download_app_update(
 
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| format!("failed to build HTTP client: {e}"))?;
 
@@ -192,11 +196,13 @@ pub async fn download_app_update(
         .await
         .map_err(|e| format!("failed saving installer: {e}"))?;
 
+    let mut verified = false;
     if let Some(expected) = expected_sha256.filter(|s| !s.trim().is_empty()) {
         if let Err(err) = verify_sha256(&dest_path, expected).await {
             let _ = tokio::fs::remove_file(&dest_path).await;
             return Err(err.to_string());
         }
+        verified = true;
     }
 
     let path_str = dest_path.to_string_lossy().into_owned();
@@ -204,7 +210,8 @@ pub async fn download_app_update(
     {
         use std::os::windows::process::CommandExt;
         let lower = safe_name.to_ascii_lowercase();
-        let _ = if lower.ends_with(".exe") {
+        // Only auto-execute installers whose SHA-256 digest was verified.
+        let _ = if verified && lower.ends_with(".exe") {
             std::process::Command::new(&dest_path)
                 .creation_flags(0x0800_0000)
                 .spawn()

@@ -12,7 +12,9 @@ use tokio::process::Command;
 use tokio::task::JoinSet;
 
 use crate::checksum::verify_sha256;
-use crate::xray_pool::{probe_through_socks, reserve_local_ports, wait_for_ports, TempConfigGuard};
+use crate::xray_pool::{
+    probe_through_socks, reserve_local_ports, wait_for_ports, write_private_file, TempConfigGuard,
+};
 
 const STARTUP_DEADLINE: Duration = Duration::from_secs(12);
 const DEFAULT_PARALLEL_TUNNELS: usize = 4;
@@ -149,8 +151,8 @@ async fn verify_one_usque(
     };
     let cfg_path = unique_usque_config_path(idx);
     let _guard = TempConfigGuard(cfg_path.clone());
-    if let Err(err) = tokio::fs::write(&cfg_path, bytes).await {
-        return (idx, Err(CoreError::Io(err)));
+    if let Err(err) = write_private_file(&cfg_path, &bytes).await {
+        return (idx, Err(err));
     }
 
     let mut cmd = Command::new(&binary_path);
@@ -190,7 +192,9 @@ async fn verify_one_usque(
         }
     };
 
-    if let Err(err) = wait_for_ports(&mut child, &[local_port], STARTUP_DEADLINE, &ctx).await {
+    if let Err(err) =
+        wait_for_ports(&mut child, &[local_port], STARTUP_DEADLINE, &ctx, "usque").await
+    {
         let _ = child.kill().await;
         return (idx, Err(err));
     }

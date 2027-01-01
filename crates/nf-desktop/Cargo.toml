@@ -21,6 +21,7 @@ nf-engines = { path = "../nf-engines" }
 nf-export = { path = "../nf-export" }
 nf-storage = { path = "../nf-storage" }
 plugin-edge = { path = "../plugin-edge" }
+plugin-dns = { path = "../plugin-dns" }
 plugin-warp = { path = "../plugin-warp" }
 reqwest.workspace = true
 nf-targets = { path = "../nf-targets" }

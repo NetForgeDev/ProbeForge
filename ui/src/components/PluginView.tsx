@@ -66,6 +66,12 @@ function alignClass(align: ColumnDef["align"]): string {
   return "text-start";
 }
 
+function scoreColor(score: number): string {
+  if (score >= 75) return "var(--success)";
+  if (score >= 50) return "var(--warning)";
+  return "var(--danger)";
+}
+
 export function PluginView({ lang, plugin }: PluginViewProps) {
   const { manifest, schema, default_settings: defaultSettings } = plugin;
   const pluginId = manifest.id;
@@ -297,10 +303,17 @@ export function PluginView({ lang, plugin }: PluginViewProps) {
 
         <div className="pf-scroll min-h-0 flex-1 overflow-auto">
           <table className="w-full border-collapse text-xs">
-            <thead className="sticky top-0" style={{ background: "var(--bg-panel)", borderBottom: "1px solid var(--border-subtle)" }}>
+            <thead
+              className="sticky top-0 z-10"
+              style={{ background: "var(--bg-panel)", borderBottom: "1px solid var(--border-subtle)" }}
+            >
               <tr>
                 {manifest.columns.map((col) => (
-                  <th key={col.field_path} className={`px-4 py-2.5 font-medium ${alignClass(col.align)}`} style={{ color: "var(--text-muted)" }}>
+                  <th
+                    key={col.field_path}
+                    className={`whitespace-nowrap px-3 py-2.5 text-[11px] font-medium ${alignClass(col.align)}`}
+                    style={{ color: "var(--text-muted)" }}
+                  >
                     {col.sortable ? (
                       <button
                         type="button"
@@ -311,7 +324,7 @@ export function PluginView({ lang, plugin }: PluginViewProps) {
                             setSortAsc(false);
                           }
                         }}
-                        className="cursor-pointer"
+                        className="whitespace-nowrap cursor-pointer"
                         style={{ color: sortCol === col.field_path ? "var(--accent)" : "var(--text-muted)" }}
                       >
                         {col.label[lang] || col.label.en}
@@ -321,34 +334,49 @@ export function PluginView({ lang, plugin }: PluginViewProps) {
                     )}
                   </th>
                 ))}
-                <th className="px-3 py-2.5" />
+                <th
+                  className="sticky end-0 px-2.5 py-2.5"
+                  style={{ background: "var(--bg-panel)" }}
+                />
               </tr>
             </thead>
             <tbody>
               {sortedResults.map((res) => {
                 const key = `${res.candidate.ip}:${res.candidate.port}`;
                 return (
-                  <tr key={key} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                  <tr
+                    key={key}
+                    className="transition-colors"
+                    style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                    onMouseEnter={(e) => (e.currentTarget.style.background = "var(--bg-hover)")}
+                    onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+                  >
                     {manifest.columns.map((col) => {
                       const raw = readCell(res, col.field_path);
                       const text = fmtCell(col, raw);
                       if (col.kind === "badge") {
-                        const badgeBg =
-                          text === "OK"
-                            ? "var(--success-soft)"
-                            : text === "Fail"
-                              ? "var(--danger-soft)"
-                              : "var(--bg-elevated)";
-                        const badgeFg =
-                          text === "OK"
-                            ? "var(--success)"
-                            : text === "Fail"
-                              ? "var(--danger)"
-                              : "var(--text-secondary)";
+                        const isGood =
+                          text === "OK" ||
+                          text.startsWith("CLEAN") ||
+                          text === "6/6";
+                        const isBad = text === "Fail" || text === "HIJACK" || text === "POISON";
+                        const badgeBg = isGood
+                          ? "var(--success-soft)"
+                          : isBad
+                            ? "var(--danger-soft)"
+                            : "var(--bg-elevated)";
+                        const badgeFg = isGood
+                          ? "var(--success)"
+                          : isBad
+                            ? "var(--danger)"
+                            : "var(--text-secondary)";
                         return (
-                          <td key={col.field_path} className={`px-4 py-2.5 ${alignClass(col.align)}`}>
+                          <td
+                            key={col.field_path}
+                            className={`whitespace-nowrap px-3 py-2 ${alignClass(col.align)}`}
+                          >
                             <span
-                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              className="inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium"
                               style={{ background: badgeBg, color: badgeFg }}
                             >
                               {text}
@@ -356,13 +384,49 @@ export function PluginView({ lang, plugin }: PluginViewProps) {
                           </td>
                         );
                       }
+                      if (col.kind === "score" && typeof raw === "number") {
+                        return (
+                          <td
+                            key={col.field_path}
+                            className="whitespace-nowrap px-3 py-2 text-end"
+                          >
+                            <div className="inline-flex items-center gap-2">
+                              <div
+                                className="h-1.5 w-12 overflow-hidden rounded-full"
+                                style={{ background: "var(--bg-elevated)" }}
+                              >
+                                <div
+                                  className="h-full rounded-full"
+                                  style={{
+                                    width: `${Math.min(100, Math.max(0, raw))}%`,
+                                    background: scoreColor(raw),
+                                  }}
+                                />
+                              </div>
+                              <span
+                                className="font-mono-num w-9 text-end text-[11px] font-semibold"
+                                style={{ color: scoreColor(raw) }}
+                              >
+                                {text}
+                              </span>
+                            </div>
+                          </td>
+                        );
+                      }
                       return (
-                        <td key={col.field_path} className={`font-mono-num px-4 py-2.5 ${alignClass(col.align)}`}>
+                        <td
+                          key={col.field_path}
+                          title={text}
+                          className={`font-mono-num max-w-[200px] truncate whitespace-nowrap px-3 py-2 text-[11px] ${alignClass(col.align)}`}
+                        >
                           {text}
                         </td>
                       );
                     })}
-                    <td className="px-3 py-2.5 text-end">
+                    <td
+                      className="sticky end-0 px-2.5 py-2 text-end"
+                      style={{ background: "var(--bg-app)" }}
+                    >
                       <button
                         type="button"
                         onClick={() => void copy(res.candidate.ip)}

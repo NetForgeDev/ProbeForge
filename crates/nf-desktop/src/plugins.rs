@@ -111,6 +111,7 @@ impl CoreProvider for HostCoreProvider {
 pub fn build_default_registry() -> PluginRegistry {
     let mut registry = PluginRegistry::new();
     registry.register(Arc::new(plugin_edge::EdgePlugin::new()));
+    registry.register(Arc::new(plugin_dns::DnsPlugin::new()));
     registry.register(Arc::new(plugin_warp::WarpPlugin::new()));
     // Add new scanner plugin crates here (one line per plugin):
     registry

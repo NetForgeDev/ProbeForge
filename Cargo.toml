@@ -6,6 +6,7 @@ members = [
     "crates/nf-targets",
     "crates/plugin-edge",
     "crates/plugin-warp",
+    "crates/plugin-dns",
     "crates/nf-probes",
     "crates/nf-scanner",
     "crates/nf-engines",

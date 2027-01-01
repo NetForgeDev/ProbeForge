@@ -10,6 +10,7 @@ description = "Advanced pure-Rust DNS tunnel & resolver scanner (DNSTT, NoizDNS,
 async-trait.workspace = true
 base64.workspace = true
 nf-core = { path = "../nf-core" }
+nf-config = { path = "../nf-config" }
 nf-engines = { path = "../nf-engines" }
 nf-probes = { path = "../nf-probes" }
 nf-targets = { path = "../nf-targets" }

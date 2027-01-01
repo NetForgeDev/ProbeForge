@@ -9,6 +9,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { FolderOpen } from "lucide-react";
 import {
   downloadCustomCore,
   downloadUsqueCore,
@@ -19,6 +21,7 @@ import {
   validateCoreConfig,
   type PluginDescriptor,
 } from "../api";
+import { removeInstalledCore, setLocalCoreBinary } from "../api";
 import { t } from "../i18n";
 import { ConfirmModal } from "./ConfirmModal";
 import type { InstalledCoreInfo, Lang, ScanSettings } from "../types";
@@ -49,6 +52,9 @@ export function CoreManagerView({
   const [customCoreInfo, setCustomCoreInfo] = useState<Record<string, InstalledCoreInfo | null>>({});
   const [downloadingCustom, setDownloadingCustom] = useState<string | null>(null);
   const [customCoreErr, setCustomCoreErr] = useState<Record<string, string>>({});
+  const [localPaths, setLocalPaths] = useState<Record<string, string>>({});
+  const [dropTargetCore, setDropTargetCore] = useState<string>("xray-patterniha");
+  const [localBusy, setLocalBusy] = useState<string | null>(null);
 
   useEffect(() => {
     getInstalledUsque()
@@ -95,6 +101,117 @@ export function CoreManagerView({
       setDownloadingCustom(null);
     }
   };
+
+  const applyLocalBinary = async (engineId: string, path: string) => {
+    const clean = path.trim();
+    if (!clean) return;
+    setLocalBusy(engineId);
+    setCustomCoreErr((prev) => ({ ...prev, [engineId]: "" }));
+    try {
+      const info = await setLocalCoreBinary(engineId, clean);
+      if (engineId === "xray-patterniha") {
+        onChange({
+          ...settings,
+          core: { ...settings.core, binary_path: info.binary_path, expected_sha256: info.sha256 },
+        });
+      } else if (engineId === "usque") {
+        setUsqueInfo(info);
+      } else {
+        setCustomCoreInfo((prev) => ({ ...prev, [engineId]: info }));
+      }
+      setLocalPaths((prev) => ({ ...prev, [engineId]: "" }));
+    } catch (err: unknown) {
+      setCustomCoreErr((prev) => ({ ...prev, [engineId]: String(err) }));
+    } finally {
+      setLocalBusy(null);
+    }
+  };
+
+  const handleRemoveCore = async (engineId: string) => {
+    setLocalBusy(engineId);
+    try {
+      await removeInstalledCore(engineId);
+      if (engineId === "xray-patterniha") {
+        onChange({
+          ...settings,
+          core: { ...settings.core, binary_path: null, expected_sha256: null },
+        });
+      } else if (engineId === "usque") {
+        setUsqueInfo(null);
+      } else {
+        setCustomCoreInfo((prev) => ({ ...prev, [engineId]: null }));
+      }
+    } catch (err: unknown) {
+      setCustomCoreErr((prev) => ({ ...prev, [engineId]: String(err) }));
+    } finally {
+      setLocalBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let mounted = true;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (!mounted || event.payload.type !== "drop") return;
+        const dropped = event.payload.paths?.[0];
+        if (dropped) {
+          void applyLocalBinary(dropTargetCore, dropped);
+        }
+      })
+      .then((fn) => {
+        if (mounted) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  });
+
+  const renderLocalImportBar = (engineId: string, installed: boolean) => (
+    <div
+      className="mt-1 flex flex-wrap items-center gap-1.5 border-t pt-2.5"
+      style={{ borderColor: "var(--border-subtle)" }}
+      onMouseEnter={() => setDropTargetCore(engineId)}
+    >
+      <input
+        type="text"
+        placeholder={
+          lang === "fa"
+            ? "مسیر فایل هسته یا کشیدن و رها کردن (Drag & Drop)..."
+            : "Local binary path or Drag & Drop file..."
+        }
+        className="pf-input font-mono-num min-w-[180px] flex-1 text-[11px]"
+        value={localPaths[engineId] ?? ""}
+        onFocus={() => setDropTargetCore(engineId)}
+        onChange={(e) => setLocalPaths((prev) => ({ ...prev, [engineId]: e.target.value }))}
+      />
+      <button
+        type="button"
+        disabled={localBusy === engineId || !(localPaths[engineId] ?? "").trim()}
+        onClick={() => void applyLocalBinary(engineId, localPaths[engineId] ?? "")}
+        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-40"
+        style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
+      >
+        <FolderOpen className="h-3.5 w-3.5" />
+        <span>{lang === "fa" ? "نصب دستی" : "Use File"}</span>
+      </button>
+      {installed && (
+        <button
+          type="button"
+          disabled={localBusy === engineId}
+          onClick={() => void handleRemoveCore(engineId)}
+          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium cursor-pointer"
+          style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
+          title={lang === "fa" ? "حذف هسته" : "Remove"}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
 
   const handleDownloadUsque = async () => {
     setDownloadingUsque(true);
@@ -163,64 +280,76 @@ export function CoreManagerView({
       </div>
 
       <section
-        className="flex flex-wrap items-center justify-between gap-4 rounded-2xl p-4"
-        style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+        onMouseEnter={() => setDropTargetCore("xray-patterniha")}
+        className="flex flex-col gap-3 rounded-2xl p-4"
+        style={{
+          background: "var(--bg-panel)",
+          border: `1px solid ${dropTargetCore === "xray-patterniha" ? "var(--accent)" : "var(--border-subtle)"}`,
+        }}
       >
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4" style={{ color: "var(--accent)" }} />
-            <span className="text-sm font-semibold">patterniha/Xray-core</span>
-            {coreInfo ? (
-              <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                style={{ background: "var(--success-soft)", color: "var(--success)" }}
-              >
-                <CheckCircle2 className="h-3 w-3" />
-                {coreInfo.tag}
-              </span>
-            ) : (
-              <span
-                className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
-              >
-                {t(lang, "coreMissing")}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <div className="flex items-center gap-2">
+              <Shield className="h-4 w-4" style={{ color: "var(--accent)" }} />
+              <span className="text-sm font-semibold">patterniha/Xray-core</span>
+              {coreInfo ? (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  style={{ background: "var(--success-soft)", color: "var(--success)" }}
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  {coreInfo.tag}
+                </span>
+              ) : (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
+                >
+                  {t(lang, "coreMissing")}
+                </span>
+              )}
+            </div>
+            {coreInfo && (
+              <div className="flex flex-col gap-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                <span className="font-mono-num truncate">
+                  {t(lang, "binaryPathLabel")}: {coreInfo.binary_path}
+                </span>
+                <span className="font-mono-num truncate">
+                  {t(lang, "sha256Label")}: {coreInfo.sha256}
+                </span>
+              </div>
+            )}
+            {customCoreErr["xray-patterniha"] && (
+              <span className="font-mono-num text-[11px]" style={{ color: "var(--danger)" }}>
+                {customCoreErr["xray-patterniha"]}
               </span>
             )}
           </div>
-          {coreInfo && (
-            <div className="flex flex-col gap-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-              <span className="font-mono-num truncate">
-                {t(lang, "binaryPathLabel")}: {coreInfo.binary_path}
-              </span>
-              <span className="font-mono-num truncate">
-                {t(lang, "sha256Label")}: {coreInfo.sha256}
-              </span>
-            </div>
-          )}
-        </div>
 
-        <button
-          type="button"
-          disabled={downloadingCore}
-          onClick={onDownloadCore}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-60"
-          style={{ background: "var(--accent)" }}
-        >
-          {downloadingCore ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Download className="h-3.5 w-3.5" />
-          )}
-          <span>
-            {downloadingCore
-              ? t(lang, "downloadingCore")
-              : coreInfo
-                ? lang === "fa"
-                  ? "بروزرسانی Xray-core"
-                  : "Update Xray-core"
-                : t(lang, "downloadCore")}
-          </span>
-        </button>
+          <button
+            type="button"
+            disabled={downloadingCore}
+            onClick={onDownloadCore}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-60"
+            style={{ background: "var(--accent)" }}
+          >
+            {downloadingCore ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {downloadingCore
+                ? t(lang, "downloadingCore")
+                : coreInfo
+                  ? lang === "fa"
+                    ? "بروزرسانی Xray-core"
+                    : "Update Xray-core"
+                  : t(lang, "downloadCore")}
+            </span>
+          </button>
+        </div>
+        {renderLocalImportBar("xray-patterniha", Boolean(coreInfo))}
       </section>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -270,9 +399,9 @@ export function CoreManagerView({
                 </span>
               </div>
             )}
-            {usqueError && (
+            {(usqueError || customCoreErr["usque"]) && (
               <span className="font-mono-num text-[11px]" style={{ color: "var(--danger)" }}>
-                {usqueError}
+                {usqueError || customCoreErr["usque"]}
               </span>
             )}
           </div>
@@ -300,6 +429,7 @@ export function CoreManagerView({
                     : "Download usque"}
             </span>
           </button>
+          {renderLocalImportBar("usque", Boolean(usqueInfo))}
         </section>
 
         <section
@@ -404,6 +534,7 @@ export function CoreManagerView({
                           : "Download"}
                   </span>
                 </button>
+                {renderLocalImportBar(core.engine_id, Boolean(info))}
               </section>
             );
           })}

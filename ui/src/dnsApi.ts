@@ -16,6 +16,7 @@ export type DnsTransport =
   | "all";
 
 export type DnsE2eEngine = "off" | "vaydns" | "dnstt_compat" | "master_dns" | "custom";
+export type DnsLocalProto = "auto" | "socks5" | "http_proxy" | "ssh_banner";
 
 export interface DnsSettings {
   test_domain: string;
@@ -50,6 +51,16 @@ export interface DnsSettings {
   e2e_custom_bin: string;
   e2e_custom_args: string;
   e2e_encrypt_method: string;
+  e2e_local_proto: DnsLocalProto;
+  e2e_socks_user: string;
+  e2e_socks_pass: string;
+  e2e_throughput_test: boolean;
+  e2e_chain_xray_uri: string;
+  e2e_raw_config: string;
+  whitelist_hunt: boolean;
+  continuous_scan: boolean;
+  stop_after_n: number;
+  neighbor_expand: boolean;
 }
 
 export const DEFAULT_DNS_SETTINGS: DnsSettings = {
@@ -85,7 +96,32 @@ export const DEFAULT_DNS_SETTINGS: DnsSettings = {
   e2e_custom_bin: "",
   e2e_custom_args: "",
   e2e_encrypt_method: "chacha20",
+  e2e_local_proto: "auto",
+  e2e_socks_user: "",
+  e2e_socks_pass: "",
+  e2e_throughput_test: false,
+  e2e_chain_xray_uri: "",
+  e2e_raw_config: "",
+  whitelist_hunt: false,
+  continuous_scan: false,
+  stop_after_n: 0,
+  neighbor_expand: false,
 };
+
+export interface DnsImportSummary {
+  settings: DnsSettings;
+  detected_format: string;
+  resolvers_imported: number;
+}
+
+export interface ComboBenchmarkReport {
+  resolvers_count: number;
+  ttfb_ms: number;
+  download_mbps: number | null;
+  upload_mbps: number | null;
+  elapsed_ms: number;
+  summary: string;
+}
 
 export async function dnsDefaultSettings(): Promise<DnsSettings> {
   return invoke<DnsSettings>("dns_default_settings");
@@ -96,4 +132,18 @@ export async function dnsTestResolver(
   settings: DnsSettings,
 ): Promise<ScanResult | null> {
   return invoke<ScanResult | null>("dns_test_resolver", { target, settings });
+}
+
+export async function dnsImportConfig(
+  raw: string,
+  settings: DnsSettings,
+): Promise<DnsImportSummary> {
+  return invoke<DnsImportSummary>("dns_import_config", { raw, settings });
+}
+
+export async function dnsComboBenchmark(
+  resolvers: string[],
+  settings: DnsSettings,
+): Promise<ComboBenchmarkReport> {
+  return invoke<ComboBenchmarkReport>("dns_combo_benchmark", { resolvers, settings });
 }

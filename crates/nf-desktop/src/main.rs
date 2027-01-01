@@ -212,6 +212,88 @@ async fn download_custom_core(
     persist_core_metadata(&dir, installed).await
 }
 
+fn expected_core_binary_name(state: &State<'_, AppState>, slug: &str) -> String {
+    let base = match slug {
+        "xray-patterniha" => "xray".to_string(),
+        "usque" => "usque".to_string(),
+        _ => state
+            .registry
+            .descriptors()
+            .into_iter()
+            .flat_map(|d| d.manifest.external_cores)
+            .find(|c| c.engine_id.eq_ignore_ascii_case(slug))
+            .map(|c| c.binary_name)
+            .unwrap_or_else(|| slug.to_string()),
+    };
+    if cfg!(windows) && !base.to_ascii_lowercase().ends_with(".exe") {
+        format!("{base}.exe")
+    } else {
+        base
+    }
+}
+
+#[tauri::command]
+async fn set_local_core_binary(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    engine_id: String,
+    file_path: String,
+) -> Result<InstalledCoreInfo, String> {
+    let slug = sanitize_core_slug(&engine_id)?;
+    let src = PathBuf::from(file_path.trim().trim_matches('"'));
+    if !src.is_file() {
+        return Err(format!("file not found: '{}'", src.display()));
+    }
+    let dir = core_dir(&app, &slug)?;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| format!("failed creating core dir: {e}"))?;
+    let bin_name = expected_core_binary_name(&state, &slug);
+    let dest = dir.join(&bin_name);
+    if src != dest {
+        tokio::fs::copy(&src, &dest)
+            .await
+            .map_err(|e| format!("failed copying core binary: {e}"))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = tokio::fs::metadata(&dest)
+            .await
+            .map_err(|e| e.to_string())?
+            .permissions();
+        perms.set_mode(0o755);
+        tokio::fs::set_permissions(&dest, perms)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    let sha = sha256_file(&dest).await.map_err(|e| e.to_string())?;
+    let installed = nf_engines::InstalledCore {
+        tag: "local".to_string(),
+        asset_name: src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&bin_name)
+            .to_string(),
+        binary_path: dest,
+        sha256: sha,
+        checksum_verified: true,
+    };
+    persist_core_metadata(&dir, installed).await
+}
+
+#[tauri::command]
+async fn remove_installed_core(app: AppHandle, engine_id: String) -> Result<(), String> {
+    let slug = sanitize_core_slug(&engine_id)?;
+    let dir = core_dir(&app, &slug)?;
+    if dir.is_dir() {
+        tokio::fs::remove_dir_all(&dir)
+            .await
+            .map_err(|e| format!("failed removing core: {e}"))?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn export_results(
     results: Vec<ScanResult>,
@@ -274,8 +356,8 @@ fn list_plugins(state: State<'_, AppState>) -> Vec<PluginDescriptor> {
 }
 
 #[tauri::command]
-async fn check_app_update() -> Result<AppUpdateInfo, String> {
-    updater::check_app_update().await
+async fn check_app_update(include_prereleases: Option<bool>) -> Result<AppUpdateInfo, String> {
+    updater::check_app_update(include_prereleases.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -514,6 +596,37 @@ async fn dns_test_resolver(
 }
 
 #[tauri::command]
+fn dns_import_config(
+    raw: String,
+    settings: plugin_dns::DnsSettings,
+) -> Result<plugin_dns::DnsImportSummary, String> {
+    plugin_dns::import_dns_config(&raw, &settings).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn dns_combo_benchmark(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    resolvers: Vec<String>,
+    settings: plugin_dns::DnsSettings,
+) -> Result<plugin_dns::ComboBenchmarkReport, String> {
+    const KEY: &str = "dns-combo";
+    let dir = cores_root(&app)?;
+    let cores = HostCoreProvider::new(dir);
+    let run_id = state.active_scan_id.fetch_add(1, Ordering::Relaxed) + 1;
+    let cancel = CancellationToken::new();
+    {
+        let mut guard = state.active_cancels.lock().await;
+        if let Some((_, prev)) = guard.insert(KEY.to_string(), (run_id, cancel.clone())) {
+            prev.cancel();
+        }
+    }
+    let res = plugin_dns::run_combo_benchmark(&resolvers, &settings, &cores, cancel).await;
+    clear_cancel_if_current(&state.active_cancels, KEY, run_id).await;
+    res.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_default_settings() -> ScanSettings {
     ScanSettings::default()
 }
@@ -676,6 +789,8 @@ fn main() {
             download_usque_core,
             get_installed_custom_core,
             download_custom_core,
+            set_local_core_binary,
+            remove_installed_core,
             export_results,
             start_scan,
             cancel_scan,
@@ -691,6 +806,8 @@ fn main() {
             warp_default_settings,
             dns_default_settings,
             dns_test_resolver,
+            dns_import_config,
+            dns_combo_benchmark,
             warp_register_masque,
             warp_test_endpoint,
             warp_import_config,

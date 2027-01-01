@@ -78,6 +78,17 @@ export async function downloadCustomCore(
   });
 }
 
+export async function setLocalCoreBinary(
+  engineId: string,
+  filePath: string,
+): Promise<InstalledCoreInfo> {
+  return invoke<InstalledCoreInfo>("set_local_core_binary", { engineId, filePath });
+}
+
+export async function removeInstalledCore(engineId: string): Promise<void> {
+  await invoke("remove_installed_core", { engineId });
+}
+
 export async function exportResults(
   results: ScanResult[],
   format: ExportFormat,
@@ -202,10 +213,11 @@ export interface AppUpdateInfo {
   asset_name: string | null;
   download_url: string | null;
   sha256: string | null;
+  is_prerelease: boolean;
 }
 
-export async function checkAppUpdate(): Promise<AppUpdateInfo> {
-  return invoke<AppUpdateInfo>("check_app_update");
+export async function checkAppUpdate(includePrereleases = false): Promise<AppUpdateInfo> {
+  return invoke<AppUpdateInfo>("check_app_update", { includePrereleases });
 }
 
 export async function openExternalUrl(url: string): Promise<void> {

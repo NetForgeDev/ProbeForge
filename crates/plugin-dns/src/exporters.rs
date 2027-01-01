@@ -3,6 +3,9 @@
 use nf_core::{CoreError, CoreResult, ScanResult};
 use serde_json::{json, Value};
 
+use crate::e2e::{build_vaydns_args, expand_custom_args};
+use crate::models::{DnsE2eEngine, DnsSettings};
+
 fn format_ep(res: &ScanResult) -> String {
     let ip = res.candidate.ip.to_string();
     if ip.contains(':') {
@@ -117,6 +120,141 @@ pub fn export_singbox_dns_json(results: &[ScanResult]) -> CoreResult<String> {
         .map_err(|e| CoreError::Export(format!("failed serializing sing-box DNS JSON: {e}")))
 }
 
+/// Exports a complete, ready-to-run client configuration using the user's real settings & winning resolvers.
+pub fn export_ready_config(results: &[ScanResult], settings: &DnsSettings) -> CoreResult<String> {
+    if results.is_empty() {
+        return Err(CoreError::Export("no DNS results to export".to_string()));
+    }
+    let ok_only: Vec<&ScanResult> = results.iter().filter(|r| r.verified_by_core).collect();
+    let chosen: Vec<&ScanResult> = if ok_only.is_empty() {
+        results.iter().take(8).collect()
+    } else {
+        ok_only
+    };
+
+    if settings.e2e_engine == DnsE2eEngine::MasterDns
+        || settings
+            .e2e_raw_config
+            .to_ascii_uppercase()
+            .contains("ENCRYPTION_KEY")
+    {
+        let resolver_lines: Vec<String> = chosen
+            .iter()
+            .map(|r| format!("  \"{}\",", format_ep(r)))
+            .collect();
+        let raw = settings.e2e_raw_config.trim();
+        let mut lines: Vec<String> = Vec::new();
+        if !raw.is_empty()
+            && !raw.starts_with('{')
+            && !raw.to_ascii_lowercase().starts_with("masterdns://")
+            && raw.to_ascii_uppercase().contains("DOMAIN")
+        {
+            let mut in_resolvers = false;
+            for line in raw.lines() {
+                let t = line.trim();
+                if in_resolvers {
+                    if t.contains(']') {
+                        in_resolvers = false;
+                    }
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once('=') {
+                    let up = k.trim().to_ascii_uppercase();
+                    if up == "RESOLVERS" || up == "RESOLVERS_FILE" {
+                        if up == "RESOLVERS" && v.contains('[') && !v.contains(']') {
+                            in_resolvers = true;
+                        }
+                        continue;
+                    }
+                }
+                lines.push(line.to_string());
+            }
+        } else {
+            let method_code = crate::e2e::masterdns_encrypt_code(&settings.e2e_encrypt_method);
+            lines.push(format!("DOMAINS = [\"{}\"]", settings.tunnel_domain.trim()));
+            lines.push(format!("DATA_ENCRYPTION_METHOD = {method_code}"));
+            lines.push(format!(
+                "ENCRYPTION_KEY = \"{}\"",
+                settings.e2e_pubkey.trim()
+            ));
+            lines.push("PROTOCOL_TYPE = \"SOCKS5\"".to_string());
+            lines.push("LISTEN_IP = \"127.0.0.1\"".to_string());
+            lines.push("LISTEN_PORT = 1080".to_string());
+            if !settings.e2e_socks_user.trim().is_empty() {
+                lines.push(format!(
+                    "SOCKS5_USER = \"{}\"",
+                    settings.e2e_socks_user.trim()
+                ));
+                lines.push(format!(
+                    "SOCKS5_PASS = \"{}\"",
+                    settings.e2e_socks_pass.trim()
+                ));
+            }
+        }
+        lines.push("RESOLVERS = [".to_string());
+        lines.extend(resolver_lines);
+        lines.push("]".to_string());
+        return Ok(format!("{}\n", lines.join("\n")));
+    }
+
+    if matches!(
+        settings.e2e_engine,
+        DnsE2eEngine::Vaydns | DnsE2eEngine::DnsttCompat
+    ) {
+        let compat = settings.e2e_engine == DnsE2eEngine::DnsttCompat;
+        let bin = if settings.e2e_custom_bin.trim().is_empty() {
+            "vaydns-client"
+        } else {
+            settings.e2e_custom_bin.trim()
+        };
+        let mut out = String::from("# ProbeForge -> Ready VayDNS/DNSTT Commands\n");
+        for (i, r) in chosen.iter().take(5).enumerate() {
+            let args = build_vaydns_args(
+                r.candidate.ip,
+                r.candidate.port,
+                settings,
+                "127.0.0.1:1080",
+                compat,
+            );
+            out.push_str(&format!(
+                "# #{}: score={:.1}\n{bin} {}\n\n",
+                i + 1,
+                r.score,
+                args.join(" ")
+            ));
+        }
+        return Ok(out);
+    }
+
+    if settings.e2e_engine == DnsE2eEngine::Custom && !settings.e2e_custom_args.trim().is_empty() {
+        let bin = if settings.e2e_custom_bin.trim().is_empty() {
+            "dns-client"
+        } else {
+            settings.e2e_custom_bin.trim()
+        };
+        let mut out = String::from("# ProbeForge -> Ready Custom Commands\n");
+        for (i, r) in chosen.iter().take(5).enumerate() {
+            let args = expand_custom_args(
+                &settings.e2e_custom_args,
+                r.candidate.ip,
+                r.candidate.port,
+                &settings.tunnel_domain,
+                &settings.e2e_pubkey,
+                "127.0.0.1:1080",
+            );
+            out.push_str(&format!(
+                "# #{}: score={:.1}\n{bin} {}\n\n",
+                i + 1,
+                r.score,
+                args.join(" ")
+            ));
+        }
+        return Ok(out);
+    }
+
+    export_masterdns_toml(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +293,24 @@ mod tests {
         assert!(export_slipnet_list(&rows)?.contains("64.6.65.6 # 6/6"));
         assert!(export_findns_json(&rows)?.contains("\"edns\": 1232"));
         assert!(export_singbox_dns_json(&rows)?.contains("udp://64.6.65.6:53"));
+        Ok(())
+    }
+
+    #[test]
+    fn exports_ready_config_preserving_user_keys_and_winners() -> CoreResult<()> {
+        let mut row = sample_dns_result();
+        row.verified_by_core = true;
+        let settings = DnsSettings {
+            e2e_engine: DnsE2eEngine::MasterDns,
+            tunnel_domain: "t.example.org".to_string(),
+            e2e_pubkey: "my-key".to_string(),
+            e2e_raw_config: "DOMAIN = \"t.example.org\"\nENCRYPTION_KEY = \"my-key\"\nMTU = 180\nRESOLVERS = [\n  \"9.9.9.9:53\"\n]\n".to_string(),
+            ..DnsSettings::default()
+        };
+        let out = export_ready_config(&[row], &settings)?;
+        assert!(out.contains("MTU = 180"));
+        assert!(out.contains("\"64.6.65.6:53\""));
+        assert!(!out.contains("9.9.9.9:53"));
         Ok(())
     }
 }

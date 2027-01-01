@@ -22,6 +22,7 @@ jobs:
       contents: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository with full tag history
         uses: actions/checkout@v5
@@ -37,6 +38,13 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            PRE_FLAG="--prerelease"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            PRE_FLAG=""
+          fi
           git tag -l --format='%(contents)' "$TAG" \
             | awk '/^-----BEGIN .*SIGNATURE-----$/{skip=1; next} /^-----END .*SIGNATURE-----$/{skip=0; next} !skip' \
             | awk '{lines[NR]=$0; if ($0 ~ /[^[:space:]]/) last=NR} END{for (i=1; i<=last; i++) print lines[i]}' \
@@ -47,7 +55,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; reusing it."
           else
-            gh release create "$TAG" --verify-tag --title "ProbeForge ${TAG}" --notes-file release_notes.md
+            gh release create "$TAG" $PRE_FLAG --verify-tag --title "ProbeForge ${TAG}" --notes-file release_notes.md
           fi
 
   publish-tauri:
@@ -153,12 +161,13 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROBEFORGE_VERSION: ${{ needs.prepare-release.outputs.tag }}
         with:
           projectPath: crates/nf-desktop
           tagName: ${{ needs.prepare-release.outputs.tag }}
           releaseName: "ProbeForge ${{ needs.prepare-release.outputs.tag }}"
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
           includeUpdaterJson: false
           args: ${{ matrix.args }}
 
@@ -174,6 +183,8 @@ jobs:
           gh release upload "$TAG" "$OUT" --clobber
 
       - name: Build standalone CLI binary
+        env:
+          PROBEFORGE_VERSION: ${{ needs.prepare-release.outputs.tag }}
         run: cargo build --release -p nf-cli --target ${{ matrix.cli_target }}
 
       - name: Upload standalone CLI binary

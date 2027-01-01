@@ -2212,7 +2212,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nf-cli"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "clap",
  "nf-config",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "nf-config"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "nf-core",
@@ -2239,7 +2239,7 @@ dependencies = [
 
 [[package]]
 name = "nf-core"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -2251,7 +2251,7 @@ dependencies = [
 
 [[package]]
 name = "nf-desktop"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "nf-config",
@@ -2274,7 +2274,7 @@ dependencies = [
 
 [[package]]
 name = "nf-engines"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "nf-config",
@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "nf-export"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "nf-config",
  "nf-core",
@@ -2301,7 +2301,7 @@ dependencies = [
 
 [[package]]
 name = "nf-probes"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "nf-core",
@@ -2314,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "nf-scanner"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "nf-config",
@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "nf-storage"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "nf-core",
@@ -2339,7 +2339,7 @@ dependencies = [
 
 [[package]]
 name = "nf-targets"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "ipnet",
@@ -2766,10 +2766,11 @@ dependencies = [
 
 [[package]]
 name = "plugin-dns"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "nf-config",
  "nf-core",
  "nf-engines",
  "nf-probes",
@@ -2786,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-edge"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "nf-config",
@@ -2801,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-warp"
-version = "1.5.0"
+version = "2.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

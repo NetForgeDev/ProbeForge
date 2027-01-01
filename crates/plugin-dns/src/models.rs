@@ -66,6 +66,17 @@ pub enum DnsE2eEngine {
     Custom,
 }
 
+/// Local tunnel listener protocol tested during Stage 4 E2E verification.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsLocalProto {
+    #[default]
+    Auto,
+    Socks5,
+    HttpProxy,
+    SshBanner,
+}
+
 fn default_e2e_top_n() -> usize {
     8
 }
@@ -146,6 +157,26 @@ pub struct DnsSettings {
     pub e2e_custom_args: String,
     #[serde(default = "default_e2e_encrypt")]
     pub e2e_encrypt_method: String,
+    #[serde(default)]
+    pub e2e_local_proto: DnsLocalProto,
+    #[serde(default)]
+    pub e2e_socks_user: String,
+    #[serde(default)]
+    pub e2e_socks_pass: String,
+    #[serde(default)]
+    pub e2e_throughput_test: bool,
+    #[serde(default)]
+    pub e2e_chain_xray_uri: String,
+    #[serde(default)]
+    pub e2e_raw_config: String,
+    #[serde(default)]
+    pub whitelist_hunt: bool,
+    #[serde(default)]
+    pub continuous_scan: bool,
+    #[serde(default)]
+    pub stop_after_n: usize,
+    #[serde(default)]
+    pub neighbor_expand: bool,
 }
 
 impl Default for DnsSettings {
@@ -183,6 +214,16 @@ impl Default for DnsSettings {
             e2e_custom_bin: String::new(),
             e2e_custom_args: String::new(),
             e2e_encrypt_method: default_e2e_encrypt(),
+            e2e_local_proto: DnsLocalProto::Auto,
+            e2e_socks_user: String::new(),
+            e2e_socks_pass: String::new(),
+            e2e_throughput_test: false,
+            e2e_chain_xray_uri: String::new(),
+            e2e_raw_config: String::new(),
+            whitelist_hunt: false,
+            continuous_scan: false,
+            stop_after_n: 0,
+            neighbor_expand: false,
         }
     }
 }

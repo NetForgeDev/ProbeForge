@@ -3,12 +3,13 @@
 pub mod codec;
 pub mod e2e;
 pub mod exporters;
+pub mod importer;
 pub mod models;
 pub mod probe;
 pub mod transports;
 
-use std::collections::VecDeque;
-use std::net::IpAddr;
+use std::collections::{HashSet, VecDeque};
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -27,7 +28,9 @@ use tokio::task::JoinSet;
 use crate::models::DEFAULT_PUBLIC_RESOLVERS;
 use crate::probe::{detect_transparent_intercept, probe_resolver};
 
-pub use models::{DnsE2eEngine, DnsSettings, DnsTransport, DNS_PLUGIN_ID};
+pub use e2e::{run_combo_benchmark, ComboBenchmarkReport};
+pub use importer::{import_dns_config, DnsImportSummary};
+pub use models::{DnsE2eEngine, DnsLocalProto, DnsSettings, DnsTransport, DNS_PLUGIN_ID};
 
 /// Probes one resolver directly for the live single-IP diagnostic tester.
 pub async fn test_single_resolver(
@@ -131,7 +134,7 @@ async fn collect_targets(settings: &DnsSettings, host: &HostServices) -> CoreRes
         max_candidates: settings.max_candidates,
         ipv4_per_slash24: 254,
         ipv6_per_prefix: 16,
-        one_per_slash24_first: false,
+        one_per_slash24_first: settings.whitelist_hunt,
         seed: None,
     };
     let generated = CidrIpSource::new(cfg).generate(host.cancel.clone()).await?;
@@ -264,6 +267,11 @@ impl ScannerPlugin for DnsPlugin {
                     id: "singbox_dns".to_string(),
                     label: LocalizedText::new("sing-box DNS", "sing-box DNS"),
                     file_extension: "json".to_string(),
+                },
+                ExportFormatDef {
+                    id: "ready_config".to_string(),
+                    label: LocalizedText::new("Ready Config", "کانفیگ آماده"),
+                    file_extension: "txt".to_string(),
                 },
             ],
             external_cores: vec![
@@ -647,25 +655,6 @@ impl ScannerPlugin for DnsPlugin {
         validate_dns_settings(&settings)?;
         let started = Instant::now();
 
-        host.emit(ScanEvent::PhaseChanged {
-            phase: ScanPhase::GeneratingTargets,
-        })
-        .await;
-        let targets = collect_targets(&settings, &host).await?;
-        let total = targets.len();
-        if total == 0 {
-            host.emit(ScanEvent::ResultsReplaced {
-                results: Vec::new(),
-            })
-            .await;
-            host.emit(ScanEvent::Finished {
-                total_passed: 0,
-                elapsed_ms: started.elapsed().as_millis() as u64,
-            })
-            .await;
-            return Ok(Vec::new());
-        }
-
         if settings.check_intercept_canary
             && matches!(
                 settings.transport,
@@ -692,98 +681,232 @@ impl ScannerPlugin for DnsPlugin {
             }
         }
 
-        host.emit(ScanEvent::PhaseChanged {
-            phase: ScanPhase::Probing,
-        })
-        .await;
-
-        let mut queue: VecDeque<IpAddr> = targets.into();
-        let mut set: JoinSet<CoreResult<Option<ScanResult>>> = JoinSet::new();
-        let mut passed: Vec<ScanResult> = Vec::new();
-        let mut pending_batch: Vec<ScanResult> = Vec::new();
-        let mut processed = 0usize;
-        let mut rejected = 0usize;
-        let mut last_flush = Instant::now();
+        let continuous = settings.continuous_scan;
+        let expand_neighbors = settings.neighbor_expand || settings.whitelist_hunt;
+        let stop_after = settings.stop_after_n;
         let concurrency = settings.concurrency.max(1);
+
+        let mut seen_global: HashSet<IpAddr> = HashSet::new();
+        let mut expanded_slash24s: HashSet<String> = HashSet::new();
+        let mut passed: Vec<ScanResult> = Vec::new();
+        let mut round: usize = 0;
+        let mut cumulative_scanned: usize = 0;
 
         loop {
             if host.cancel.is_cancelled() {
-                set.abort_all();
                 host.emit(ScanEvent::PhaseChanged {
                     phase: ScanPhase::Cancelled,
                 })
                 .await;
+                if continuous && !passed.is_empty() {
+                    break;
+                }
                 return Err(CoreError::Cancelled);
             }
+            round = round.saturating_add(1);
 
-            while set.len() < concurrency {
-                let Some(ip) = queue.pop_front() else {
-                    break;
-                };
-                let cfg = settings.clone();
-                let cancel = host.cancel.clone();
-                set.spawn(async move { probe_resolver(ip, &cfg, &cancel).await });
-            }
-
-            if set.is_empty() && queue.is_empty() {
-                break;
-            }
-
-            let maybe = tokio::select! {
-                _ = host.cancel.cancelled() => {
-                    set.abort_all();
-                    host.emit(ScanEvent::PhaseChanged { phase: ScanPhase::Cancelled }).await;
-                    return Err(CoreError::Cancelled);
-                }
-                next = set.join_next() => next,
-            };
-            let Some(joined) = maybe else {
-                continue;
-            };
-            processed = processed.saturating_add(1);
-            match joined {
-                Ok(Ok(Some(res))) => {
-                    passed.push(res.clone());
-                    pending_batch.push(res);
-                }
-                Ok(Err(CoreError::Cancelled)) => {
-                    set.abort_all();
-                    return Err(CoreError::Cancelled);
-                }
-                _ => {
-                    rejected = rejected.saturating_add(1);
-                }
-            }
-
-            if pending_batch.len() >= 12 || last_flush.elapsed() >= EVENT_FLUSH_INTERVAL {
-                if !pending_batch.is_empty() {
-                    host.emit(ScanEvent::ResultBatch {
-                        results: std::mem::take(&mut pending_batch),
-                    })
-                    .await;
-                }
-                host.emit(ScanEvent::Progress(ScanProgress {
-                    phase: Some(ScanPhase::Probing),
-                    active_stage: None,
-                    total_candidates: total,
-                    processed,
-                    passed: passed.len(),
-                    rejected,
-                    in_flight: set.len(),
-                    current_concurrency: concurrency,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    ..ScanProgress::default()
-                }))
-                .await;
-                last_flush = Instant::now();
-            }
-        }
-
-        if !pending_batch.is_empty() {
-            host.emit(ScanEvent::ResultBatch {
-                results: std::mem::take(&mut pending_batch),
+            host.emit(ScanEvent::PhaseChanged {
+                phase: ScanPhase::GeneratingTargets,
             })
             .await;
+            let generated = collect_targets(&settings, &host).await?;
+            if seen_global.len() > 100_000 {
+                seen_global.clear();
+            }
+            let targets: Vec<IpAddr> = if continuous {
+                generated
+                    .into_iter()
+                    .filter(|ip| seen_global.insert(*ip))
+                    .collect()
+            } else {
+                generated
+            };
+            if targets.is_empty() {
+                if !continuous {
+                    break;
+                }
+                tokio::select! {
+                    _ = host.cancel.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(600)) => continue,
+                }
+            }
+
+            if continuous && round > 1 {
+                host.emit(ScanEvent::Warning {
+                    message: format!(
+                        "Continuous DNS round #{round} ({} new resolvers, {} kept)",
+                        targets.len(),
+                        passed.len()
+                    ),
+                })
+                .await;
+            }
+
+            host.emit(ScanEvent::PhaseChanged {
+                phase: ScanPhase::Probing,
+            })
+            .await;
+
+            let mut total = targets.len();
+            let mut seen_round: HashSet<IpAddr> = targets.iter().copied().collect();
+            let mut queue: VecDeque<IpAddr> = targets.into();
+            let mut set: JoinSet<CoreResult<Option<ScanResult>>> = JoinSet::new();
+            let mut pending_batch: Vec<ScanResult> = Vec::new();
+            let mut processed = 0usize;
+            let mut rejected = 0usize;
+            let mut last_flush = Instant::now();
+            let mut stopped_early = false;
+
+            loop {
+                if host.cancel.is_cancelled() {
+                    set.abort_all();
+                    if continuous && !passed.is_empty() {
+                        stopped_early = true;
+                        break;
+                    }
+                    host.emit(ScanEvent::PhaseChanged {
+                        phase: ScanPhase::Cancelled,
+                    })
+                    .await;
+                    return Err(CoreError::Cancelled);
+                }
+
+                while set.len() < concurrency {
+                    let Some(ip) = queue.pop_front() else {
+                        break;
+                    };
+                    let cfg = settings.clone();
+                    let cancel = host.cancel.clone();
+                    set.spawn(async move { probe_resolver(ip, &cfg, &cancel).await });
+                }
+
+                if set.is_empty() && queue.is_empty() {
+                    break;
+                }
+
+                let maybe = tokio::select! {
+                    _ = host.cancel.cancelled() => {
+                        set.abort_all();
+                        if continuous && !passed.is_empty() {
+                            stopped_early = true;
+                            break;
+                        }
+                        host.emit(ScanEvent::PhaseChanged { phase: ScanPhase::Cancelled }).await;
+                        return Err(CoreError::Cancelled);
+                    }
+                    next = set.join_next() => next,
+                };
+                let Some(joined) = maybe else {
+                    continue;
+                };
+                processed = processed.saturating_add(1);
+                cumulative_scanned = cumulative_scanned.saturating_add(1);
+
+                match joined {
+                    Ok(Ok(Some(res))) => {
+                        if expand_neighbors {
+                            if let IpAddr::V4(v4) = res.candidate.ip {
+                                if expanded_slash24s.insert(res.candidate.subnet_key.clone()) {
+                                    let [a, b, c, _] = v4.octets();
+                                    let mut added = 0usize;
+                                    for host_id in (1u8..=254u8).rev() {
+                                        let nb = IpAddr::V4(Ipv4Addr::new(a, b, c, host_id));
+                                        if seen_round.insert(nb)
+                                            && (!continuous || seen_global.insert(nb))
+                                        {
+                                            queue.push_front(nb);
+                                            added += 1;
+                                        }
+                                    }
+                                    total = total.saturating_add(added);
+                                }
+                            }
+                        }
+                        passed.push(res.clone());
+                        pending_batch.push(res);
+                        if stop_after > 0 && passed.len() >= stop_after {
+                            set.abort_all();
+                            queue.clear();
+                            stopped_early = true;
+                        }
+                    }
+                    Ok(Err(CoreError::Cancelled)) => {
+                        set.abort_all();
+                        if continuous && !passed.is_empty() {
+                            stopped_early = true;
+                            break;
+                        }
+                        return Err(CoreError::Cancelled);
+                    }
+                    _ => {
+                        rejected = rejected.saturating_add(1);
+                    }
+                }
+
+                if stopped_early {
+                    break;
+                }
+
+                if pending_batch.len() >= 12 || last_flush.elapsed() >= EVENT_FLUSH_INTERVAL {
+                    if !pending_batch.is_empty() {
+                        host.emit(ScanEvent::ResultBatch {
+                            results: std::mem::take(&mut pending_batch),
+                        })
+                        .await;
+                    }
+                    host.emit(ScanEvent::Progress(ScanProgress {
+                        phase: Some(ScanPhase::Probing),
+                        active_stage: None,
+                        total_candidates: total,
+                        processed,
+                        passed: passed.len(),
+                        rejected,
+                        in_flight: set.len(),
+                        current_concurrency: concurrency,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        round,
+                        cumulative_scanned,
+                        ..ScanProgress::default()
+                    }))
+                    .await;
+                    last_flush = Instant::now();
+                }
+            }
+
+            if !pending_batch.is_empty() {
+                host.emit(ScanEvent::ResultBatch {
+                    results: std::mem::take(&mut pending_batch),
+                })
+                .await;
+            }
+            host.emit(ScanEvent::Progress(ScanProgress {
+                phase: Some(ScanPhase::Probing),
+                active_stage: None,
+                total_candidates: total,
+                processed,
+                passed: passed.len(),
+                rejected,
+                in_flight: 0,
+                current_concurrency: concurrency,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                round,
+                cumulative_scanned,
+                ..ScanProgress::default()
+            }))
+            .await;
+
+            passed.sort_by(|a, b| b.score.total_cmp(&a.score));
+            if passed.len() > 250 {
+                passed.truncate(250);
+            }
+
+            if stopped_early || !continuous || (stop_after > 0 && passed.len() >= stop_after) {
+                break;
+            }
+            tokio::select! {
+                _ = host.cancel.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_millis(450)) => {}
+            }
         }
 
         passed.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -819,13 +942,16 @@ impl ScannerPlugin for DnsPlugin {
         &self,
         format_id: &str,
         results: &[ScanResult],
-        _settings: &Value,
+        raw_settings: &Value,
     ) -> CoreResult<Option<String>> {
         let out = match format_id {
             "masterdns_toml" => exporters::export_masterdns_toml(results)?,
             "slipnet_list" => exporters::export_slipnet_list(results)?,
             "findns_json" => exporters::export_findns_json(results)?,
             "singbox_dns" => exporters::export_singbox_dns_json(results)?,
+            "ready_config" => {
+                exporters::export_ready_config(results, &parse_settings(raw_settings)?)?
+            }
             _ => return Ok(None),
         };
         Ok(Some(out))
@@ -836,6 +962,9 @@ impl ScannerPlugin for DnsPlugin {
         if let Some(obj) = copy.as_object_mut() {
             obj.remove("e2e_pubkey");
             obj.remove("e2e_custom_args");
+            obj.remove("e2e_socks_pass");
+            obj.remove("e2e_chain_xray_uri");
+            obj.remove("e2e_raw_config");
         }
         copy
     }

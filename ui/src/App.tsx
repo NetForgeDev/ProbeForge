@@ -132,6 +132,9 @@ export function App() {
   const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(
     () => localStorage.getItem("pf_auto_update") !== "false",
   );
+  const [includePrereleases, setIncludePrereleases] = useState<boolean>(
+    () => localStorage.getItem("pf_include_prereleases") === "true",
+  );
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
@@ -148,7 +151,7 @@ export function App() {
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [warpReloadToken, setWarpReloadToken] = useState(0);
   const [dnsReloadToken, setDnsReloadToken] = useState(0);
-  const [appVersion, setAppVersion] = useState<string>("1.5.0");
+  const [appVersion, setAppVersion] = useState<string>("2.0.0");
   const activeScanIdRef = useRef<number | null>(null);
   const maxKeptRef = useRef(settings.max_kept_results);
   maxKeptRef.current = settings.max_kept_results;
@@ -189,16 +192,20 @@ export function App() {
   }, [autoCheckUpdates]);
 
   useEffect(() => {
+    localStorage.setItem("pf_include_prereleases", String(includePrereleases));
+  }, [includePrereleases]);
+
+  useEffect(() => {
     if (!autoCheckUpdates) return;
     const timer = window.setTimeout(() => {
-      checkAppUpdate()
+      checkAppUpdate(includePrereleases)
         .then((info) => setUpdateInfo(info))
         .catch(() => {
           // Silent failure on startup when offline or before first published release.
         });
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [autoCheckUpdates]);
+  }, [autoCheckUpdates, includePrereleases]);
 
   useEffect(() => {
     listPlugins()
@@ -854,7 +861,7 @@ export function App() {
                       setCheckingUpdate(true);
                       setUpdateStatus(null);
                       try {
-                        const info = await checkAppUpdate();
+                        const info = await checkAppUpdate(includePrereleases);
                         setUpdateInfo(info);
                         setUpdateStatus(
                           info.has_update
@@ -893,6 +900,20 @@ export function App() {
                   />
                 </label>
 
+                <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    {lang === "fa"
+                      ? "دریافت نسخه‌های آزمایشی (Pre-release / RC)"
+                      : "Include pre-release updates (alpha / beta / rc)"}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={includePrereleases}
+                    onChange={(e) => setIncludePrereleases(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
+                  />
+                </label>
+
                 {updateStatus && (
                   <p className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
                     {updateStatus}
@@ -904,9 +925,19 @@ export function App() {
                     className="flex flex-col gap-2 rounded-xl p-3"
                     style={{ background: "var(--success-soft)", color: "var(--text-primary)" }}
                   >
-                    <span className="text-xs font-semibold" style={{ color: "var(--success)" }}>
-                      ProbeForge v{updateInfo.latest_version}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold" style={{ color: "var(--success)" }}>
+                        ProbeForge v{updateInfo.latest_version}
+                      </span>
+                      {updateInfo.is_prerelease && (
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
+                        >
+                          Pre-release
+                        </span>
+                      )}
+                    </div>
                     {updateInfo.notes && (
                       <pre className="pf-scroll max-h-28 overflow-auto whitespace-pre-wrap font-mono-num text-[11px] opacity-90">
                         {updateInfo.notes}

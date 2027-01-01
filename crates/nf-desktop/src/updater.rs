@@ -16,12 +16,18 @@ pub struct AppUpdateInfo {
     pub asset_name: Option<String>,
     pub download_url: Option<String>,
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub is_prerelease: bool,
 }
 
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
     tag_name: String,
     html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     body: Option<String>,
     #[serde(default)]
@@ -36,15 +42,85 @@ struct GithubAsset {
     digest: Option<String>,
 }
 
-/// Parses a `MAJOR.MINOR.PATCH` SemVer string (ignoring leading `v` and pre-release tags).
-fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed.split(['-', '+']).next()?;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreId {
+    Num(u64),
+    Str(String),
+}
+
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Num(a), Self::Num(b)) => a.cmp(b),
+            (Self::Num(_), Self::Str(_)) => std::cmp::Ordering::Less,
+            (Self::Str(_), Self::Num(_)) => std::cmp::Ordering::Greater,
+            (Self::Str(a), Self::Str(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Option<Vec<PreId>>,
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (&self.pre, &other.pre) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (Some(a), Some(b)) => a.cmp(b),
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Parses a SemVer 2.0 string including optional pre-release identifiers (e.g. `v2.0.0-rc.1`).
+fn parse_semver(raw: &str) -> Option<SemVer> {
+    let without_build = raw
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split('+')
+        .next()?;
+    let (core, pre_raw) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
     let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch))
+    let pre = pre_raw.filter(|p| !p.trim().is_empty()).map(|p| {
+        p.split('.')
+            .map(|id| match id.parse::<u64>() {
+                Ok(n) => PreId::Num(n),
+                Err(_) => PreId::Str(id.to_ascii_lowercase()),
+            })
+            .collect()
+    });
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        pre,
+    })
 }
 
 /// Returns `true` when `latest` represents a strictly newer SemVer than `current`.
@@ -79,26 +155,49 @@ fn extract_sha256(digest: Option<&str>) -> Option<String> {
         .then(|| hex.to_ascii_lowercase())
 }
 
-/// Checks GitHub Releases for a newer version of ProbeForge.
-pub async fn check_app_update() -> Result<AppUpdateInfo, String> {
-    let current = env!("CARGO_PKG_VERSION").to_string();
-    let api_url = format!("https://api.github.com/repos/{REPO_SLUG}/releases/latest");
+/// Checks GitHub Releases for a newer version of ProbeForge (optionally including pre-releases).
+pub async fn check_app_update(include_prereleases: bool) -> Result<AppUpdateInfo, String> {
+    let current = option_env!("PROBEFORGE_VERSION")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .trim_start_matches(['v', 'V'])
+        .to_string();
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| format!("failed to build HTTP client: {e}"))?;
 
-    let release: GithubRelease = client
-        .get(&api_url)
-        .send()
-        .await
-        .map_err(|e| format!("update check failed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("no published release found yet: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("invalid GitHub release JSON: {e}"))?;
+    let release: GithubRelease = if include_prereleases {
+        let api_url = format!("https://api.github.com/repos/{REPO_SLUG}/releases?per_page=10");
+        let list: Vec<GithubRelease> = client
+            .get(&api_url)
+            .send()
+            .await
+            .map_err(|e| format!("update check failed: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("no published release found yet: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("invalid GitHub release JSON: {e}"))?;
+        list.into_iter()
+            .filter(|r| !r.draft)
+            .max_by(|a, b| parse_semver(&a.tag_name).cmp(&parse_semver(&b.tag_name)))
+            .ok_or_else(|| "no published release found yet".to_string())?
+    } else {
+        let api_url = format!("https://api.github.com/repos/{REPO_SLUG}/releases/latest");
+        client
+            .get(&api_url)
+            .send()
+            .await
+            .map_err(|e| format!("update check failed: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("no published release found yet: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("invalid GitHub release JSON: {e}"))?
+    };
 
     let latest = release.tag_name.trim_start_matches(['v', 'V']).to_string();
     let has_update = is_newer_version(&current, &latest);
@@ -113,6 +212,7 @@ pub async fn check_app_update() -> Result<AppUpdateInfo, String> {
         asset_name: asset.map(|a| a.name.clone()),
         download_url: asset.map(|a| a.browser_download_url.clone()),
         sha256: asset.and_then(|a| extract_sha256(a.digest.as_deref())),
+        is_prerelease: release.prerelease,
     })
 }
 
@@ -243,6 +343,15 @@ mod tests {
         assert!(is_newer_version("1.9.9", "2.0.0"));
         assert!(!is_newer_version("1.0.0", "v1.0.0"));
         assert!(!is_newer_version("1.2.0", "1.1.9"));
+    }
+
+    #[test]
+    fn compares_prerelease_semver_accurately() {
+        assert!(is_newer_version("1.5.0", "v2.0.0-rc.1"));
+        assert!(is_newer_version("2.0.0-alpha.1", "2.0.0-rc.1"));
+        assert!(is_newer_version("2.0.0-rc.1", "2.0.0-rc.2"));
+        assert!(is_newer_version("2.0.0-rc.2", "2.0.0"));
+        assert!(!is_newer_version("2.0.0", "2.0.0-rc.9"));
     }
 
     #[test]

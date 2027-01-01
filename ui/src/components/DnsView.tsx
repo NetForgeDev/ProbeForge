@@ -1,10 +1,12 @@
 import {
   AlertTriangle,
   Check,
+  ClipboardPaste,
   Copy,
   Download,
   FlaskConical,
   Globe,
+  Loader2,
   Lock,
   Play,
   RotateCcw,
@@ -13,6 +15,7 @@ import {
   SlidersHorizontal,
   Square,
   X,
+  Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -25,9 +28,12 @@ import {
 import {
   DEFAULT_DNS_SETTINGS,
   DNS_PLUGIN_ID,
+  dnsComboBenchmark,
   dnsDefaultSettings,
+  dnsImportConfig,
   dnsTestResolver,
   type DnsE2eEngine,
+  type DnsLocalProto,
   type DnsSettings,
   type DnsTransport,
 } from "../dnsApi";
@@ -66,6 +72,7 @@ const INITIAL_PROGRESS: ScanProgress = {
 };
 
 const EXPORT_BUTTONS: { id: string; label: string; ext: string }[] = [
+  { id: "ready_config", label: "Ready Config", ext: "txt" },
   { id: "masterdns_toml", label: "MasterDns TOML", ext: "toml" },
   { id: "slipnet_list", label: "SlipNet", ext: "txt" },
   { id: "findns_json", label: "findns/Soar", ext: "json" },
@@ -101,6 +108,9 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
   const [testTarget, setTestTarget] = useState("1.1.1.1");
   const [testingSingle, setTestingSingle] = useState(false);
   const [singleResult, setSingleResult] = useState<string | null>(null);
+  const [showImportBox, setShowImportBox] = useState(false);
+  const [importDraft, setImportDraft] = useState("");
+  const [runningCombo, setRunningCombo] = useState(false);
   const [exportModal, setExportModal] = useState<{
     title: string;
     formatId: string;
@@ -279,6 +289,48 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
       setSingleResult(String(err));
     } finally {
       setTestingSingle(false);
+    }
+  };
+
+  const applyImportedConfig = async (raw: string) => {
+    try {
+      const res = await dnsImportConfig(raw, settings);
+      setSettings(res.settings);
+      setShowImportBox(false);
+      setImportDraft("");
+      setNotices((prev) => [
+        `Imported ${res.detected_format} (${res.resolvers_imported} resolver(s))`,
+        ...prev.slice(0, 4),
+      ]);
+    } catch (err: unknown) {
+      setNotices((prev) => [String(err), ...prev.slice(0, 4)]);
+    }
+  };
+
+  const handleImportClipboard = async () => {
+    try {
+      const txt = (await navigator.clipboard.readText()).trim();
+      if (!txt) {
+        setShowImportBox(true);
+        return;
+      }
+      await applyImportedConfig(txt);
+    } catch {
+      setShowImportBox(true);
+    }
+  };
+
+  const handleComboBenchmark = async () => {
+    const topIps = filtered.slice(0, 5).map((r) => r.candidate.ip);
+    if (topIps.length === 0) return;
+    setRunningCombo(true);
+    try {
+      const rep = await dnsComboBenchmark(topIps, settings);
+      setNotices((prev) => [rep.summary, ...prev.slice(0, 4)]);
+    } catch (err: unknown) {
+      setNotices((prev) => [String(err), ...prev.slice(0, 4)]);
+    } finally {
+      setRunningCombo(false);
     }
   };
 
@@ -466,6 +518,47 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
                   }
                 />
               </label>
+
+              <section
+                className="flex flex-col gap-1 rounded-xl p-3"
+                style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+              >
+                <span className="mb-0.5 text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
+                  {t(lang, "huntSection")}
+                </span>
+                {toggle(t(lang, "whitelistHunt"), settings.whitelist_hunt, (enabled) =>
+                  update(
+                    enabled
+                      ? {
+                          whitelist_hunt: true,
+                          neighbor_expand: true,
+                          continuous_scan: true,
+                          stop_after_n: settings.stop_after_n > 0 ? settings.stop_after_n : 5,
+                        }
+                      : { whitelist_hunt: false },
+                  ),
+                )}
+                {toggle(t(lang, "neighborExpand"), settings.neighbor_expand, (v) =>
+                  update({ neighbor_expand: v }),
+                )}
+                {toggle(t(lang, "continuousScan"), settings.continuous_scan, (v) =>
+                  update({ continuous_scan: v }),
+                )}
+                <label className="mt-1 flex flex-col gap-1 text-xs">
+                  <span style={{ color: "var(--text-secondary)" }}>{t(lang, "stopAfterN")}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    disabled={running}
+                    className="pf-input font-mono-num"
+                    value={settings.stop_after_n}
+                    onChange={(e) =>
+                      update({ stop_after_n: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                  />
+                </label>
+              </section>
             </>
           )}
 
@@ -632,6 +725,56 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
                 </p>
               </section>
 
+              <div className="flex flex-col gap-1.5">
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => void handleImportClipboard()}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                    style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+                  >
+                    <ClipboardPaste className="h-3.5 w-3.5" />
+                    <span>
+                      {isFa ? "ایمپورت کانفیگ واقعی (کلیپ‌بورد)" : "Import Real Config (Clipboard)"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => setShowImportBox((v) => !v)}
+                    className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium cursor-pointer"
+                    style={{ background: "var(--bg-elevated)", color: "var(--text-muted)" }}
+                  >
+                    {isFa ? "پیست" : "Paste"}
+                  </button>
+                </div>
+                {showImportBox && (
+                  <div
+                    className="flex flex-col gap-1.5 rounded-xl p-2"
+                    style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+                  >
+                    <textarea
+                      rows={4}
+                      spellCheck={false}
+                      placeholder="MasterDnsVPN TOML | slipnet://... | JSON | vaydns/dnstt CLI"
+                      className="pf-input pf-scroll font-mono-num text-[10px]"
+                      value={importDraft}
+                      onChange={(e) => setImportDraft(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      disabled={!importDraft.trim()}
+                      onClick={() => void applyImportedConfig(importDraft)}
+                      className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40"
+                      style={{ background: "var(--accent)" }}
+                    >
+                      {isFa ? "تشخیص خودکار و ایمپورت" : "Auto-Detect & Import"}
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <label className="flex flex-col gap-1 text-xs">
                 <span style={{ color: "var(--text-secondary)" }}>
                   {isFa ? "موتور تانل (Stage 4)" : "Tunnel Engine"}
@@ -674,9 +817,12 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
                     value={settings.e2e_encrypt_method}
                     onChange={(e) => update({ e2e_encrypt_method: e.target.value })}
                   >
-                    <option value="chacha20">ChaCha20</option>
-                    <option value="aes-gcm">AES-GCM</option>
-                    <option value="xor">XOR</option>
+                    <option value="none">0 · None</option>
+                    <option value="xor">1 · XOR</option>
+                    <option value="chacha20">2 · ChaCha20</option>
+                    <option value="aes-128-gcm">3 · AES-128-GCM</option>
+                    <option value="aes-192-gcm">4 · AES-192-GCM</option>
+                    <option value="aes-256-gcm">5 · AES-256-GCM</option>
                   </select>
                 </label>
               )}
@@ -766,6 +912,89 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
                     />
                   </label>
                 </>
+              )}
+
+              <label className="flex flex-col gap-1 text-xs">
+                <span style={{ color: "var(--text-secondary)" }}>
+                  {isFa ? "پروتکل پورت محلی تانل" : "Local Tunnel Protocol"}
+                </span>
+                <select
+                  disabled={running}
+                  className="pf-input"
+                  value={settings.e2e_local_proto}
+                  onChange={(e) => update({ e2e_local_proto: e.target.value as DnsLocalProto })}
+                >
+                  <option value="auto">Auto (SOCKS5 → SSH → HTTP)</option>
+                  <option value="socks5">SOCKS5 (RFC 1928/1929)</option>
+                  <option value="http_proxy">HTTP CONNECT Proxy</option>
+                  <option value="ssh_banner">SSH / Raw TCP Banner</option>
+                </select>
+              </label>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1 text-xs">
+                  <span style={{ color: "var(--text-secondary)" }}>SOCKS5 User</span>
+                  <input
+                    type="text"
+                    disabled={running}
+                    placeholder="Optional"
+                    className="pf-input font-mono-num text-[11px]"
+                    value={settings.e2e_socks_user}
+                    onChange={(e) => update({ e2e_socks_user: e.target.value })}
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs">
+                  <span style={{ color: "var(--text-secondary)" }}>SOCKS5 Pass</span>
+                  <input
+                    type="password"
+                    disabled={running}
+                    placeholder="Optional"
+                    className="pf-input font-mono-num text-[11px]"
+                    value={settings.e2e_socks_pass}
+                    onChange={(e) => update({ e2e_socks_pass: e.target.value })}
+                  />
+                </label>
+              </div>
+
+              <section
+                className="rounded-xl p-3"
+                style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)" }}
+              >
+                {toggle(
+                  isFa ? "تست دانلود/آپلود داخل تانل (32KB)" : "Tunnel DL/UL Speed Test (32KB)",
+                  settings.e2e_throughput_test,
+                  (v) => update({ e2e_throughput_test: v }),
+                )}
+              </section>
+
+              <label className="flex flex-col gap-1 text-xs">
+                <span style={{ color: "var(--text-secondary)" }}>
+                  {isFa ? "لینک زنجیره‌ای Xray (اختیاری)" : "Chained Xray URI (DNS → Xray)"}
+                </span>
+                <input
+                  type="password"
+                  disabled={running}
+                  placeholder="vless://... | vmess://... | trojan://..."
+                  className="pf-input font-mono-num text-[11px]"
+                  value={settings.e2e_chain_xray_uri}
+                  onChange={(e) => update({ e2e_chain_xray_uri: e.target.value })}
+                />
+              </label>
+
+              {settings.e2e_raw_config && (
+                <div className="flex items-center justify-between text-[10px]" style={{ color: "var(--success)" }}>
+                  <span>
+                    {isFa ? "کانفیگ خام ایمپورت‌شده فعال است" : "Raw imported config template active"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => update({ e2e_raw_config: "" })}
+                    className="underline cursor-pointer"
+                    style={{ color: "var(--danger)" }}
+                  >
+                    {isFa ? "پاک" : "Clear"}
+                  </button>
+                </div>
               )}
             </>
           )}
@@ -879,7 +1108,7 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
             [t(lang, "statProcessed"), `${progress.processed}/${progress.total_candidates}`],
             [t(lang, "statPassed"), String(progress.passed)],
             [t(lang, "statRejected"), String(progress.rejected)],
-            [isFa ? "وضعیت" : "Phase", phaseLabel(lang, phase)],
+            [isFa ? "وضعیت" : "Phase", (progress.round ?? 0) > 1 ? `R#${progress.round} · ${phaseLabel(lang, phase)}` : phaseLabel(lang, phase)],
             [t(lang, "statElapsed"), `${(progress.elapsed_ms / 1000).toFixed(1)}s`],
           ].map(([label, val]) => (
             <div
@@ -973,6 +1202,17 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
           <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
+              disabled={filtered.length === 0 || runningCombo || running}
+              onClick={() => void handleComboBenchmark()}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-40"
+              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+              title={isFa ? "بنچمارک هم‌زمان ۵ Resolver برتر (MasterDnsVPN)" : "Benchmark top 5 resolvers together (MasterDnsVPN)"}
+            >
+              {runningCombo ? <Loader2 className="h-3 w-3 animate-spin" /> : <Zap className="h-3 w-3" />}
+              <span>{isFa ? "تست ترکیبی (۵)" : "Combo (Top 5)"}</span>
+            </button>
+            <button
+              type="button"
               disabled={filtered.length === 0}
               onClick={() => void copy(filtered.map((r) => r.candidate.ip).join("\n"), "__dns_bulk__")}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-40"
@@ -1035,6 +1275,8 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
                     </button>
                   </th>
                   <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Loss</th>
+                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>DL</th>
+                  <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>UL</th>
                   <th className="whitespace-nowrap px-2.5 py-2 text-center text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Checks</th>
                   <th className="whitespace-nowrap px-2.5 py-2 text-start text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>Flags</th>
                   <th className="whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
@@ -1088,6 +1330,12 @@ export function DnsView({ lang, reloadToken = 0 }: DnsViewProps) {
                         {r.metrics.jitter_ms != null ? r.metrics.jitter_ms.toFixed(1) : "—"}
                       </td>
                       <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]">{e.loss_pct ?? "—"}</td>
+                      <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
+                        {r.metrics.core_download_mbps != null ? r.metrics.core_download_mbps.toFixed(2) : "—"}
+                      </td>
+                      <td className="font-mono-num whitespace-nowrap px-2.5 py-2 text-end text-[11px]">
+                        {r.metrics.core_upload_mbps != null ? r.metrics.core_upload_mbps.toFixed(2) : "—"}
+                      </td>
                       <td className="whitespace-nowrap px-2.5 py-2 text-center">
                         <span
                           className="rounded-full px-2 py-0.5 text-[10px] font-medium"

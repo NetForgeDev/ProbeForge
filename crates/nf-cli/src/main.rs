@@ -329,7 +329,7 @@ async fn run_scan(args: ScanArgs) -> CoreResult<()> {
                 ScanEvent::Failed { error } => {
                     eprintln!("\n[fail] {error}");
                 }
-                ScanEvent::ResultBatch { .. } => {}
+                ScanEvent::ResultBatch { .. } | ScanEvent::ResultsReplaced { .. } => {}
             }
         }
     });
@@ -379,7 +379,7 @@ fn print_summary_table(results: &[ScanResult], limit: usize) {
         return;
     }
     eprintln!(
-        "{:<4} {:<26} {:<5} {:<5} {:>6} {:>8} {:>8} {:>8} {:>8} {:<5}",
+        "{:<4} {:<39} {:<5} {:<5} {:>6} {:>8} {:>8} {:>8} {:>8} {:<5}",
         "#", "IP", "PORT", "POP", "SCORE", "RTT(ms)", "JIT(ms)", "DL(Mb)", "UL(Mb)", "CORE"
     );
     for (idx, r) in results.iter().take(limit).enumerate() {
@@ -411,7 +411,7 @@ fn print_summary_table(results: &[ScanResult], limit: usize) {
             .map(|v| format!("{v:.1}"))
             .unwrap_or_else(|| "-".to_string());
         eprintln!(
-            "{:<4} {:<26} {:<5} {:<5} {:>6.1} {:>8} {:>8} {:>8} {:>8} {:<5}",
+            "{:<4} {:<39} {:<5} {:<5} {:>6.1} {:>8} {:>8} {:>8} {:>8} {:<5}",
             idx + 1,
             r.candidate.ip,
             r.candidate.port,

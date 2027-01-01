@@ -106,7 +106,11 @@ export function PluginView({ lang, plugin }: PluginViewProps) {
         return;
       }
       if (ev.type === "phase_changed") setPhase(ev.phase);
-      if (ev.type === "progress") setProgress(ev);
+      if (ev.type === "progress") {
+        setProgress((prev) =>
+          ev.total_candidates > 0 || !prev ? ev : { ...prev, elapsed_ms: ev.elapsed_ms },
+        );
+      }
       if (ev.type === "result_batch") {
         setResults((prev) => {
           const map = new Map<string, ScanResult>();
@@ -115,8 +119,14 @@ export function PluginView({ lang, plugin }: PluginViewProps) {
           return [...map.values()];
         });
       }
+      if (ev.type === "results_replaced") setResults(ev.results);
       if (ev.type === "warning") setWarnings((prev) => [ev.message, ...prev.slice(0, 4)]);
-      if (ev.type === "finished") setPhase("completed");
+      if (ev.type === "finished") {
+        setPhase("completed");
+        setProgress((prev) =>
+          prev ? { ...prev, passed: ev.total_passed, elapsed_ms: ev.elapsed_ms } : prev,
+        );
+      }
       if (ev.type === "failed") {
         setPhase("failed");
         setWarnings((prev) => [ev.error, ...prev.slice(0, 4)]);
@@ -319,11 +329,39 @@ export function PluginView({ lang, plugin }: PluginViewProps) {
                 const key = `${res.candidate.ip}:${res.candidate.port}`;
                 return (
                   <tr key={key} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                    {manifest.columns.map((col) => (
-                      <td key={col.field_path} className={`font-mono-num px-4 py-2.5 ${alignClass(col.align)}`}>
-                        {fmtCell(col, readCell(res, col.field_path))}
-                      </td>
-                    ))}
+                    {manifest.columns.map((col) => {
+                      const raw = readCell(res, col.field_path);
+                      const text = fmtCell(col, raw);
+                      if (col.kind === "badge") {
+                        const badgeBg =
+                          text === "OK"
+                            ? "var(--success-soft)"
+                            : text === "Fail"
+                              ? "var(--danger-soft)"
+                              : "var(--bg-elevated)";
+                        const badgeFg =
+                          text === "OK"
+                            ? "var(--success)"
+                            : text === "Fail"
+                              ? "var(--danger)"
+                              : "var(--text-secondary)";
+                        return (
+                          <td key={col.field_path} className={`px-4 py-2.5 ${alignClass(col.align)}`}>
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                              style={{ background: badgeBg, color: badgeFg }}
+                            >
+                              {text}
+                            </span>
+                          </td>
+                        );
+                      }
+                      return (
+                        <td key={col.field_path} className={`font-mono-num px-4 py-2.5 ${alignClass(col.align)}`}>
+                          {text}
+                        </td>
+                      );
+                    })}
                     <td className="px-3 py-2.5 text-end">
                       <button
                         type="button"

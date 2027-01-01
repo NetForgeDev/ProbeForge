@@ -113,7 +113,6 @@ pub fn build_default_registry() -> PluginRegistry {
     registry.register(Arc::new(plugin_edge::EdgePlugin::new()));
     registry.register(Arc::new(plugin_warp::WarpPlugin::new()));
     // Add new scanner plugin crates here (one line per plugin):
-    // registry.register(Arc::new(plugin_warp::WarpPlugin::new()));
     registry
 }
 

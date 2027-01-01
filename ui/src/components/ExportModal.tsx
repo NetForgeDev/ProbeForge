@@ -2,6 +2,7 @@ import { Check, Copy, Download, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { exportResults } from "../api";
 import { t } from "../i18n";
+import { useCopy } from "../hooks/useCopy";
 import type { ExportFormat, Lang, ScanResult } from "../types";
 
 interface ExportModalProps {
@@ -24,7 +25,8 @@ export function ExportModal({ lang, open, results, uriTemplate, onClose }: Expor
   const [scope, setScope] = useState<"all" | "core">("all");
   const [preview, setPreview] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const { copiedKey, copy } = useCopy(1400);
+  const copied = copiedKey === "__export_modal__";
 
   const coreOkResults = useMemo(
     () => results.filter((r) => r.verified_by_core),
@@ -34,6 +36,20 @@ export function ExportModal({ lang, open, results, uriTemplate, onClose }: Expor
 
   useEffect(() => {
     if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (scopedResults.length === 0) {
+      setPreview("");
+      setError(null);
+      return;
+    }
     let active = true;
     setError(null);
     exportResults(scopedResults, format, uriTemplate)
@@ -53,10 +69,8 @@ export function ExportModal({ lang, open, results, uriTemplate, onClose }: Expor
 
   if (!open) return null;
 
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(preview);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1400);
+  const handleCopy = () => {
+    void copy(preview, "__export_modal__");
   };
 
   const handleDownload = () => {
@@ -71,10 +85,14 @@ export function ExportModal({ lang, open, results, uriTemplate, onClose }: Expor
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
       <div
         className="flex w-full max-w-2xl flex-col gap-4 rounded-2xl p-5 shadow-2xl"
         style={{ background: "var(--bg-panel)", border: "1px solid var(--border-strong)" }}
+        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold">{t(lang, "exportModalTitle")}</h3>

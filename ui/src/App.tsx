@@ -16,6 +16,7 @@ import {
 
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   cancelScan,
   downloadXrayCore,
@@ -144,6 +145,7 @@ export function App() {
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [warpReloadToken, setWarpReloadToken] = useState(0);
+  const [appVersion, setAppVersion] = useState<string>("1.5.0");
   const activeScanIdRef = useRef<number | null>(null);
   const maxKeptRef = useRef(settings.max_kept_results);
   maxKeptRef.current = settings.max_kept_results;
@@ -204,6 +206,12 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    getVersion()
+      .then((v) => setAppVersion(v))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     getInstalledCore()
       .then((info) => {
         if (info) {
@@ -259,6 +267,9 @@ export function App() {
         case "result_batch":
           setResults((prev) => mergeResults(prev, ev.results, maxKeptRef.current));
           break;
+        case "results_replaced":
+          setResults(ev.results);
+          break;
         case "warning":
           setWarnings((prev) => [ev.message, ...prev.slice(0, 4)]);
           break;
@@ -286,6 +297,7 @@ export function App() {
 
   const handleStart = async () => {
     setWarnings([]);
+    setShowAllLogs(false);
     setResults([]);
     setProgress(INITIAL_PROGRESS);
     setPhase("generating_targets");
@@ -562,7 +574,7 @@ export function App() {
             const latest = warnings[0] ?? "";
             const lower = latest.toLowerCase();
             const isSuccess =
-              lower.startsWith("real-core verification:") && !lower.includes("0/");
+              lower.startsWith("real-core verification:") && !/:\s*0\//.test(lower);
             const isInfo =
               isSuccess ||
               lower.startsWith("auto-selected") ||
@@ -602,21 +614,22 @@ export function App() {
                 <div className="flex items-center justify-between gap-2 px-5 py-1.5">
                   <div className="flex min-w-0 items-center gap-2">
                     <StatusIcon className="h-3.5 w-3.5 shrink-0" />
-                    <span className="font-mono-num truncate" title={latest}>
+                    <span
+                      className={`font-mono-num ${showAllLogs ? "whitespace-pre-wrap break-all" : "truncate"}`}
+                      title={latest}
+                    >
                       {latest}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {warnings.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllLogs((v) => !v)}
-                        className="rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer"
-                        style={{ background: "rgba(255,255,255,0.08)" }}
-                      >
-                        {showAllLogs ? "−" : `+${warnings.length - 1}`}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowAllLogs((v) => !v)}
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer"
+                      style={{ background: "rgba(255,255,255,0.08)" }}
+                    >
+                      {showAllLogs ? "−" : warnings.length > 1 ? `+${warnings.length - 1}` : "⋯"}
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -736,7 +749,10 @@ export function App() {
           />
         )}
 
-        {section === "warp" && <WarpView lang={lang} reloadToken={warpReloadToken} />}
+        {/* Keep WarpView mounted so active scans and Stop button survive tab switches. */}
+        <div className={section === "warp" ? "flex min-h-0 flex-1 overflow-hidden" : "hidden"}>
+          <WarpView lang={lang} reloadToken={warpReloadToken} />
+        </div>
 
         {section.startsWith("plugin:") && (() => {
           const id = section.slice("plugin:".length);
@@ -856,7 +872,7 @@ export function App() {
                     type="checkbox"
                     checked={autoCheckUpdates}
                     onChange={(e) => setAutoCheckUpdates(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[#5e6ad2]"
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
                   />
                 </label>
 
@@ -941,7 +957,7 @@ export function App() {
                     className="font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
                   >
-                    v1.5.0
+                    v{appVersion}
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>

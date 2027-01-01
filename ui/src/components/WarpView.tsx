@@ -116,7 +116,22 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
   const [phase, setPhase] = useState<ScanPhase>("idle");
   const [progress, setProgress] = useState<ScanProgress>(INITIAL_PROGRESS);
   const [results, setResults] = useState<ScanResult[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notices, setNotices] = useState<string[]>([]);
+  const [showAllNotices, setShowAllNotices] = useState(false);
+  const notice = notices[0] ?? null;
+  const setNotice = (msg: string | null) => {
+    if (msg === null) {
+      setNotices([]);
+      setShowAllNotices(false);
+    } else {
+      setNotices((prev) => [msg, ...prev.slice(0, 4)]);
+    }
+  };
+  const [customPortsText, setCustomPortsText] = useState(() => settings.custom_ports.join(", "));
+  const [customCidrsText, setCustomCidrsText] = useState(() => settings.custom_cidrs.join("\n"));
+  const [masqueSniPoolText, setMasqueSniPoolText] = useState(() =>
+    settings.masque_sni_candidates.join("\n"),
+  );
   const [registering, setRegistering] = useState(false);
   const [registeringMasque, setRegisteringMasque] = useState(false);
   const [testEndpoint, setTestEndpoint] = useState("162.159.192.1:2408");
@@ -152,6 +167,30 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
   }, [reloadToken]);
 
   useEffect(() => {
+    setCustomPortsText(settings.custom_ports.join(", "));
+  }, [settings.custom_ports]);
+
+  useEffect(() => {
+    setCustomCidrsText(settings.custom_cidrs.join("\n"));
+  }, [settings.custom_cidrs]);
+
+  useEffect(() => {
+    setMasqueSniPoolText(settings.masque_sni_candidates.join("\n"));
+  }, [settings.masque_sni_candidates]);
+
+  useEffect(() => {
+    if (!tuneReport && !exportModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTuneReport(null);
+        setExportModal(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [exportModal, tuneReport]);
+
+  useEffect(() => {
     let unlisten: (() => void) | undefined;
     let mounted = true;
     onScanEvent((ev: ScanEvent) => {
@@ -164,7 +203,12 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
         return;
       }
       if (ev.type === "phase_changed") setPhase(ev.phase);
-      if (ev.type === "progress") setProgress(ev);
+      if (ev.type === "progress") {
+        setProgress((prev) =>
+          ev.total_candidates > 0 ? ev : { ...prev, elapsed_ms: ev.elapsed_ms },
+        );
+      }
+      if (ev.type === "results_replaced") setResults(ev.results);
       if (ev.type === "result_batch") {
         setResults((prev) => {
           const map = new Map<string, ScanResult>();
@@ -451,7 +495,7 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
         disabled={running}
         checked={checked}
         onChange={(e) => onToggle(e.target.checked)}
-        className="h-3.5 w-3.5 accent-[#5e6ad2]"
+        className="h-3.5 w-3.5 accent-[var(--accent)]"
       />
     </label>
   );
@@ -658,6 +702,13 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
                     ? "پارامترهای S1-S4 و H1-H4 نیازمند سرور شخصی AmneziaWG هستند."
                     : "S1-S4, H1-H4, and header keys require a matching self-hosted AmneziaWG server."}
               </p>
+              {settings.amnezia.version !== "warp_compatible" && (
+                <p className="text-[10px] leading-relaxed" style={{ color: "var(--warning)" }}>
+                  {isFa
+                    ? "توجه: پروب زنده داخلی فعلاً فقط سرورهای سازگار با WARP را تأیید می‌کند."
+                    : "Note: built-in live probing currently verifies WARP-compatible endpoints only."}
+                </p>
+              )}
 
               <label className="flex flex-col gap-1 text-xs">
                 <span style={{ color: "var(--text-secondary)" }}>
@@ -760,7 +811,7 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
                     type="checkbox"
                     checked={tuneTargetOnly}
                     onChange={(e) => setTuneTargetOnly(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[#5e6ad2]"
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
                   />
                 </label>
                 <button
@@ -953,6 +1004,34 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
                   onChange={(e) => updateAccount({ reserved: e.target.value })}
                 />
               </label>
+              <label className="flex flex-col gap-1 text-xs">
+                <span style={{ color: "var(--text-secondary)" }}>Public Key</span>
+                <input
+                  type="text"
+                  readOnly
+                  className="pf-input font-mono-num text-[11px] opacity-80"
+                  value={settings.account.public_key}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs">
+                <span style={{ color: "var(--text-secondary)" }}>Server Public Key</span>
+                <input
+                  type="text"
+                  className="pf-input font-mono-num text-[11px]"
+                  value={settings.account.server_public_key}
+                  onChange={(e) => updateAccount({ server_public_key: e.target.value })}
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs">
+                <span style={{ color: "var(--text-secondary)" }}>IPv6</span>
+                <input
+                  type="text"
+                  placeholder="2606:4700:110::2"
+                  className="pf-input font-mono-num text-[11px]"
+                  value={settings.account.ipv6_address}
+                  onChange={(e) => updateAccount({ ipv6_address: e.target.value })}
+                />
+              </label>
               <div className="grid grid-cols-2 gap-2">
                 <label className="flex flex-col gap-1 text-xs">
                   <span style={{ color: "var(--text-secondary)" }}>MTU</span>
@@ -1039,7 +1118,8 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
                   type="text"
                   placeholder="2408, 500, 4500, 443"
                   className="pf-input font-mono-num"
-                  defaultValue={settings.custom_ports.join(", ")}
+                  value={customPortsText}
+                  onChange={(e) => setCustomPortsText(e.target.value)}
                   onBlur={(e) => update({ custom_ports: parsePorts(e.target.value) })}
                 />
               </label>
@@ -1049,7 +1129,8 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
                   rows={5}
                   placeholder={"162.159.192.0/24\n162.159.198.0/24"}
                   className="pf-input pf-scroll font-mono-num text-[11px]"
-                  defaultValue={settings.custom_cidrs.join("\n")}
+                  value={customCidrsText}
+                  onChange={(e) => setCustomCidrsText(e.target.value)}
                   onBlur={(e) => update({ custom_cidrs: parseList(e.target.value) })}
                 />
               </label>
@@ -1078,7 +1159,8 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
                 <textarea
                   rows={4}
                   className="pf-input pf-scroll font-mono-num text-[11px]"
-                  defaultValue={settings.masque_sni_candidates.join("\n")}
+                  value={masqueSniPoolText}
+                  onChange={(e) => setMasqueSniPoolText(e.target.value)}
                   onBlur={(e) => update({ masque_sni_candidates: parseList(e.target.value) })}
                 />
               </label>
@@ -1140,13 +1222,38 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
 
         {notice && (
           <div
-            className="flex items-center justify-between gap-2 border-b px-5 py-1.5 font-mono-num text-[11px]"
+            className="flex flex-col border-b font-mono-num text-[11px]"
             style={{ background: "var(--bg-elevated)", borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
           >
-            <span className="truncate">{notice}</span>
-            <button type="button" onClick={() => setNotice(null)} className="cursor-pointer">
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center justify-between gap-2 px-5 py-1.5">
+              <span className={showAllNotices ? "whitespace-pre-wrap break-all" : "truncate"} title={notice}>
+                {notice}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {notices.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllNotices((v) => !v)}
+                    className="rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer"
+                    style={{ background: "rgba(255,255,255,0.08)" }}
+                  >
+                    {showAllNotices ? "−" : `+${notices.length - 1}`}
+                  </button>
+                )}
+                <button type="button" onClick={() => setNotice(null)} className="cursor-pointer">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            {showAllNotices && notices.length > 1 && (
+              <div className="flex flex-col gap-0.5 border-t px-5 py-1.5 opacity-80" style={{ borderColor: "var(--border-subtle)" }}>
+                {notices.slice(1).map((n, i) => (
+                  <span key={i} className="truncate" title={n}>
+                    {n}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1304,10 +1411,14 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
       </main>
 
       {tuneReport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          onClick={() => setTuneReport(null)}
+        >
           <div
             className="flex max-h-[85vh] w-full max-w-3xl flex-col gap-3 rounded-2xl p-5 shadow-2xl"
             style={{ background: "var(--bg-panel)", border: "1px solid var(--border-strong)" }}
+            onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex flex-col gap-0.5">
@@ -1362,8 +1473,11 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
                         <button
                           type="button"
                           onClick={() => applyTunedRow(row)}
-                          className="rounded-md px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
-                          style={{ background: row.passed > 0 ? "var(--accent)" : "var(--bg-elevated)" }}
+                          className="rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                          style={{
+                            background: row.passed > 0 ? "var(--accent)" : "var(--bg-elevated)",
+                            color: row.passed > 0 ? "#fff" : "var(--text-secondary)",
+                          }}
                         >
                           {isFa ? "اعمال" : "Apply"}
                         </button>
@@ -1380,10 +1494,14 @@ export function WarpView({ lang, reloadToken = 0 }: WarpViewProps) {
       {exportModal && (() => {
         const ext = EXPORT_BUTTONS.find((b) => b.id === exportModal.formatId)?.ext ?? "txt";
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+            onClick={() => setExportModal(null)}
+          >
             <div
               className="flex w-full max-w-2xl flex-col gap-3 rounded-2xl p-5 shadow-2xl"
               style={{ background: "var(--bg-panel)", border: "1px solid var(--border-strong)" }}
+              onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold">{exportModal.title}</span>

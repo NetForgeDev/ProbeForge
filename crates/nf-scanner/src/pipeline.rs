@@ -357,16 +357,14 @@ impl ScanOrchestrator {
         .await;
         self.score_and_sort(&mut passed);
 
-        // Emit the final updated batch so UI replaces stale pre-core rows with verified results.
-        if !passed.is_empty() {
-            emit_event(
-                &event_tx,
-                ScanEvent::ResultBatch {
-                    results: passed.clone(),
-                },
-            )
-            .await;
-        }
+        // Replace UI rows with the exact final list (including empty after recheck drops all hits).
+        emit_event(
+            &event_tx,
+            ScanEvent::ResultsReplaced {
+                results: passed.clone(),
+            },
+        )
+        .await;
 
         let elapsed_ms = started.elapsed().as_millis() as u64;
         emit_event(

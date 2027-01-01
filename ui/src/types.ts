@@ -173,6 +173,7 @@ export type ScanEvent = (
   | { type: "phase_changed"; phase: ScanPhase }
   | ({ type: "progress" } & ScanProgress)
   | { type: "result_batch"; results: ScanResult[] }
+  | { type: "results_replaced"; results: ScanResult[] }
   | { type: "warning"; message: string }
   | { type: "finished"; total_passed: number; elapsed_ms: number }
   | { type: "failed"; error: string }

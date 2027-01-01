@@ -61,6 +61,10 @@ pub enum ScanEvent {
     ResultBatch {
         results: Vec<ScanResult>,
     },
+    /// Replaces the UI's entire result list (used after rechecking/pruning to drop stale rows).
+    ResultsReplaced {
+        results: Vec<ScanResult>,
+    },
     Warning {
         message: String,
     },

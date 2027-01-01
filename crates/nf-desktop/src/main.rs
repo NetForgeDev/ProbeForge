@@ -260,11 +260,6 @@ async fn check_app_update() -> Result<AppUpdateInfo, String> {
 }
 
 #[tauri::command]
-async fn fetch_cdn_ranges(provider: String) -> Result<Vec<String>, String> {
-    cdn_lists::fetch_cdn_ranges(&provider).await
-}
-
-#[tauri::command]
 async fn list_range_datasets(
     state: State<'_, AppState>,
 ) -> Result<Vec<range_store::RangeDataset>, String> {
@@ -665,7 +660,6 @@ fn main() {
             check_app_update,
             open_external_url,
             download_app_update,
-            fetch_cdn_ranges,
             list_range_datasets,
             update_range_dataset,
             update_all_range_datasets,

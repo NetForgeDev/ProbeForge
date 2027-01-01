@@ -84,6 +84,9 @@ export function SettingsPanel({
   const [sniPoolText, setSniPoolText] = useState(() =>
     (settings.tls.sni_candidates ?? DEFAULT_SNI_CANDIDATES).join("\n"),
   );
+  const [portsText, setPortsText] = useState(() => settings.ports.join(", "));
+  const [allowPopsText, setAllowPopsText] = useState(() => settings.allowed_pops.join(", "));
+  const [blockedPopsText, setBlockedPopsText] = useState(() => settings.blocked_pops.join(", "));
 
   useEffect(() => {
     setCidrText(settings.custom_cidrs.join("\n"));
@@ -92,6 +95,18 @@ export function SettingsPanel({
   useEffect(() => {
     setSniPoolText((settings.tls.sni_candidates ?? DEFAULT_SNI_CANDIDATES).join("\n"));
   }, [settings.tls.sni_candidates]);
+
+  useEffect(() => {
+    setPortsText(settings.ports.join(", "));
+  }, [settings.ports]);
+
+  useEffect(() => {
+    setAllowPopsText(settings.allowed_pops.join(", "));
+  }, [settings.allowed_pops]);
+
+  useEffect(() => {
+    setBlockedPopsText(settings.blocked_pops.join(", "));
+  }, [settings.blocked_pops]);
 
   const update = (patch: Partial<ScanSettings>) => onChange({ ...settings, ...patch });
   const updateTls = (patch: Partial<ScanSettings["tls"]>) =>
@@ -131,24 +146,20 @@ export function SettingsPanel({
       const datasets = await listRangeDatasets();
       const matched = datasets.find((d) => d.id === provider);
       const ranges = matched?.cidrs ?? [];
-      const nextSettings = applyCdnProfile(
-        settings,
-        profile,
-        ranges.length > 0 ? ranges : settings.custom_cidrs,
-      );
+      if (ranges.length === 0) {
+        setCdnHint(
+          lang === "fa"
+            ? `${profile.label}: رنجی به‌صورت آفلاین ذخیره نشده است. ابتدا از بخش مدیریت رنج‌ها بروزرسانی کنید تا رنج اشتباه اسکن نشود.`
+            : `${profile.label}: no cached ranges yet. Update it in IP Ranges first so previous ranges are not scanned with ${profile.sni}.`,
+        );
+        return;
+      }
+      const nextSettings = applyCdnProfile(settings, profile, ranges);
       setActiveCdn(provider);
       saveActiveCdn(provider);
       onChange(nextSettings);
-      if (ranges.length > 0) {
-        const src = matched?.source === "updated" ? "updated" : "bundled";
-        setCdnHint(`${profile.label} (${ranges.length}, ${src}): ${profile.note[lang]}`);
-      } else {
-        setCdnHint(
-          lang === "fa"
-            ? `${profile.label}: تنظیمات اعمال شد. رنجی ذخیره نشده؛ از تب IP Ranges بروزرسانی کنید.`
-            : `${profile.label}: settings applied. No cached ranges yet — update from IP Ranges when online.`,
-        );
-      }
+      const src = matched?.source === "updated" ? "updated" : "bundled";
+      setCdnHint(`${profile.label} (${ranges.length}, ${src}): ${profile.note[lang]}`);
     } catch (err: unknown) {
       setCdnHint(String(err));
     } finally {
@@ -220,7 +231,7 @@ export function SettingsPanel({
         disabled={disabled}
         checked={checked}
         onChange={(e) => onToggle(e.target.checked)}
-        className="h-3.5 w-3.5 accent-[#5e6ad2]"
+        className="h-3.5 w-3.5 accent-[var(--accent)]"
       />
     </label>
   );
@@ -329,7 +340,8 @@ export function SettingsPanel({
                   type="text"
                   disabled={disabled}
                   className="pf-input font-mono-num"
-                  defaultValue={settings.ports.join(",")}
+                  value={portsText}
+                  onChange={(e) => setPortsText(e.target.value)}
                   onBlur={(e) => update({ ports: parsePorts(e.target.value) })}
                 />
               </label>
@@ -393,19 +405,30 @@ export function SettingsPanel({
               )}
             </section>
 
-            <label className="flex flex-col gap-1 text-xs">
+            <label
+              className={`flex flex-col gap-1 text-xs ${
+                settings.mode === "real_core" || settings.continuous_scan ? "opacity-55" : ""
+              }`}
+            >
               <span style={{ color: "var(--text-secondary)" }}>{t(lang, "recheckTop")}</span>
               <input
                 type="number"
                 min={0}
                 max={100}
-                disabled={disabled}
+                disabled={disabled || settings.mode === "real_core" || settings.continuous_scan}
                 className="pf-input font-mono-num"
                 value={settings.recheck_top_n}
                 onChange={(e) =>
                   update({ recheck_top_n: Math.max(0, Number(e.target.value) || 0) })
                 }
               />
+              {(settings.mode === "real_core" || settings.continuous_scan) && (
+                <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                  {lang === "fa"
+                    ? "فقط در حالت Config-less تک‌دوره اجرا می‌شود."
+                    : "Applies only to single-pass Config-less mode."}
+                </span>
+              )}
             </label>
 
             <section
@@ -604,7 +627,8 @@ export function SettingsPanel({
                     disabled={disabled}
                     placeholder="FRA, AMS"
                     className="pf-input font-mono-num"
-                    defaultValue={settings.allowed_pops.join(", ")}
+                    value={allowPopsText}
+                    onChange={(e) => setAllowPopsText(e.target.value)}
                     onBlur={(e) => update({ allowed_pops: parseList(e.target.value) })}
                   />
                 </label>
@@ -617,7 +641,8 @@ export function SettingsPanel({
                     disabled={disabled}
                     placeholder="DXB"
                     className="pf-input font-mono-num"
-                    defaultValue={settings.blocked_pops.join(", ")}
+                    value={blockedPopsText}
+                    onChange={(e) => setBlockedPopsText(e.target.value)}
                     onBlur={(e) => update({ blocked_pops: parseList(e.target.value) })}
                   />
                 </label>

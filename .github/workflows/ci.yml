@@ -15,9 +15,17 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Prepare placeholder frontend dist for Tauri macro
+        run: |
+          mkdir -p ui/dist
+          test -f ui/dist/index.html || echo '<!doctype html><html><body></body></html>' > ui/dist/index.html
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --exclude nf-desktop --all-targets -- -D warnings
-      - run: cargo test --workspace --exclude nf-desktop
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
 
   ui:
     name: Frontend Typecheck & Build

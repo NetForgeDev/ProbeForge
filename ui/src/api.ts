@@ -226,10 +226,6 @@ export async function downloadAppUpdate(
 
 export type CdnProvider = "cloudflare" | "fastly" | "gcore" | "cloudfront" | "akamai";
 
-export async function fetchCdnRanges(provider: CdnProvider): Promise<string[]> {
-  return invoke<string[]>("fetch_cdn_ranges", { provider });
-}
-
 export interface RangeDataset {
   id: string;
   name: string;

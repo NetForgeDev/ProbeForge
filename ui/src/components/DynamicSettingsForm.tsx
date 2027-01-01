@@ -57,7 +57,7 @@ export function DynamicSettingsForm({
                     disabled={disabled}
                     checked={Boolean(raw)}
                     onChange={(e) => setKey(field.key, e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[#5e6ad2]"
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
                   />
                 </label>
               );

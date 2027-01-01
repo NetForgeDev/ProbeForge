@@ -308,12 +308,24 @@ fn extract_binary_from_zip(
 ) -> CoreResult<()> {
     let reader = Cursor::new(zip_bytes);
     let mut archive = zip::ZipArchive::new(reader)
-        .map_err(|e| CoreError::Engine(format!("failed to open Xray zip archive: {e}")))?;
+        .map_err(|e| CoreError::Engine(format!("failed to open zip archive: {e}")))?;
+
+    let mut exact_idx: Option<usize> = None;
+    let mut prefix_idx: Option<usize> = None;
+    let stem = binary_name
+        .strip_suffix(".exe")
+        .or_else(|| binary_name.strip_suffix(".EXE"))
+        .unwrap_or(binary_name)
+        .to_ascii_lowercase();
+    let want_exe = binary_name.to_ascii_lowercase().ends_with(".exe");
 
     for idx in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(idx)
             .map_err(|e| CoreError::Engine(format!("failed reading zip entry: {e}")))?;
+        if entry.is_dir() {
+            continue;
+        }
         let Some(file_name) = entry
             .enclosed_name()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -321,22 +333,41 @@ fn extract_binary_from_zip(
             continue;
         };
         if file_name.eq_ignore_ascii_case(binary_name) {
-            let mut out = std::fs::File::create(dest_path)?;
-            std::io::copy(&mut entry, &mut out)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mut perms = out.metadata()?.permissions();
-                perms.set_mode(0o755);
-                std::fs::set_permissions(dest_path, perms)?;
+            exact_idx = Some(idx);
+            break;
+        }
+        if prefix_idx.is_none() {
+            let lower = file_name.to_ascii_lowercase();
+            let is_exec = if want_exe {
+                lower.ends_with(".exe")
+            } else {
+                !lower.contains('.')
+            };
+            if is_exec && lower.starts_with(&stem) {
+                prefix_idx = Some(idx);
             }
-            return Ok(());
         }
     }
 
-    Err(CoreError::Engine(format!(
-        "executable '{binary_name}' not found inside archive"
-    )))
+    let chosen_idx = exact_idx.or(prefix_idx).ok_or_else(|| {
+        CoreError::Engine(format!(
+            "executable '{binary_name}' not found inside archive"
+        ))
+    })?;
+
+    let mut entry = archive
+        .by_index(chosen_idx)
+        .map_err(|e| CoreError::Engine(format!("failed reading zip entry: {e}")))?;
+    let mut out = std::fs::File::create(dest_path)?;
+    std::io::copy(&mut entry, &mut out)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = out.metadata()?.permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(dest_path, perms)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -379,5 +410,32 @@ mod tests {
             parse_dgst_sha256(sample).as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
+    }
+
+    #[test]
+    fn extracts_prefixed_binary_from_masterdnsvpn_style_zip() -> CoreResult<()> {
+        use std::io::Write;
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            writer
+                .start_file("client_config.toml", opts)
+                .map_err(|e| CoreError::Engine(e.to_string()))?;
+            writer.write_all(b"DOMAIN = \"a\"")?;
+            writer
+                .start_file("MasterDnsVPN_Client_Windows_AMD64.exe", opts)
+                .map_err(|e| CoreError::Engine(e.to_string()))?;
+            writer.write_all(b"MZ-fake-bin")?;
+            writer
+                .finish()
+                .map_err(|e| CoreError::Engine(e.to_string()))?;
+        }
+        let dest = std::env::temp_dir().join("pf-test-mdns-extract.exe");
+        extract_binary_from_zip(buf.get_ref(), "MasterDnsVPN.exe", &dest)?;
+        let saved = std::fs::read(&dest)?;
+        let _ = std::fs::remove_file(&dest);
+        assert_eq!(saved, b"MZ-fake-bin");
+        Ok(())
     }
 }

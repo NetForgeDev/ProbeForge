@@ -1,16 +1,22 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
-  CheckCircle2, ClipboardPaste,
+  Check,
+  CheckCircle2,
+  ClipboardPaste,
   Code2,
+  Copy,
+  Cpu,
   Download,
   FlaskConical,
+  FolderOpen,
+  Info,
   Loader2,
   RotateCcw,
-  Shield, Trash2,
+  Shield,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { FolderOpen } from "lucide-react";
 import {
   downloadCustomCore,
   downloadUsqueCore,
@@ -18,13 +24,15 @@ import {
   getInstalledUsque,
   listPlugins,
   previewOutboundJson,
+  removeInstalledCore,
+  setLocalCoreBinary,
   validateCoreConfig,
   type PluginDescriptor,
 } from "../api";
-import { removeInstalledCore, setLocalCoreBinary } from "../api";
+import { useCopy } from "../hooks/useCopy";
 import { t } from "../i18n";
-import { ConfirmModal } from "./ConfirmModal";
 import type { InstalledCoreInfo, Lang, ScanSettings } from "../types";
+import { ConfirmModal } from "./ConfirmModal";
 
 interface CoreManagerViewProps {
   lang: Lang;
@@ -35,6 +43,20 @@ interface CoreManagerViewProps {
   onDownloadCore: () => void;
 }
 
+type CoreTab = "binaries" | "editor";
+type ExternalCoreItem = NonNullable<PluginDescriptor["manifest"]["external_cores"]>[number];
+
+interface CoreRowModel {
+  engineId: string;
+  name: string;
+  badge: string;
+  description: string;
+  info: InstalledCoreInfo | null;
+  downloading: boolean;
+  error: string | null;
+  onDownload: () => void;
+}
+
 export function CoreManagerView({
   lang,
   settings,
@@ -43,18 +65,26 @@ export function CoreManagerView({
   onChange,
   onDownloadCore,
 }: CoreManagerViewProps) {
+  const isFa = lang === "fa";
+  const [tab, setTab] = useState<CoreTab>("binaries");
   const [validating, setValidating] = useState(false);
   const [usqueInfo, setUsqueInfo] = useState<InstalledCoreInfo | null>(null);
   const [downloadingUsque, setDownloadingUsque] = useState(false);
   const [usqueError, setUsqueError] = useState<string | null>(null);
-  type ExternalCoreItem = NonNullable<PluginDescriptor["manifest"]["external_cores"]>[number];
   const [pluginCores, setPluginCores] = useState<ExternalCoreItem[]>([]);
-  const [customCoreInfo, setCustomCoreInfo] = useState<Record<string, InstalledCoreInfo | null>>({});
+  const [customCoreInfo, setCustomCoreInfo] = useState<Record<string, InstalledCoreInfo | null>>(
+    {},
+  );
   const [downloadingCustom, setDownloadingCustom] = useState<string | null>(null);
-  const [customCoreErr, setCustomCoreErr] = useState<Record<string, string>>({});
+  const [coreErrs, setCoreErrs] = useState<Record<string, string>>({});
   const [localPaths, setLocalPaths] = useState<Record<string, string>>({});
+  const [expandedLocal, setExpandedLocal] = useState<Record<string, boolean>>({});
+  const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [dropTargetCore, setDropTargetCore] = useState<string>("xray-patterniha");
   const [localBusy, setLocalBusy] = useState<string | null>(null);
+  const [confirmClearRaw, setConfirmClearRaw] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const { copiedKey, copy } = useCopy(1300);
 
   useEffect(() => {
     getInstalledUsque()
@@ -80,9 +110,7 @@ export function CoreManagerView({
         setPluginCores(extras);
         for (const c of extras) {
           getInstalledCustomCore(c.engine_id)
-            .then((info) =>
-              setCustomCoreInfo((prev) => ({ ...prev, [c.engine_id]: info })),
-            )
+            .then((info) => setCustomCoreInfo((prev) => ({ ...prev, [c.engine_id]: info })))
             .catch(() => {});
         }
       })
@@ -91,14 +119,26 @@ export function CoreManagerView({
 
   const handleDownloadCustomCore = async (engineId: string) => {
     setDownloadingCustom(engineId);
-    setCustomCoreErr((prev) => ({ ...prev, [engineId]: "" }));
+    setCoreErrs((prev) => ({ ...prev, [engineId]: "" }));
     try {
       const info = await downloadCustomCore(engineId);
       setCustomCoreInfo((prev) => ({ ...prev, [engineId]: info }));
     } catch (err: unknown) {
-      setCustomCoreErr((prev) => ({ ...prev, [engineId]: String(err) }));
+      setCoreErrs((prev) => ({ ...prev, [engineId]: String(err) }));
     } finally {
       setDownloadingCustom(null);
+    }
+  };
+
+  const handleDownloadUsque = async () => {
+    setDownloadingUsque(true);
+    setUsqueError(null);
+    try {
+      setUsqueInfo(await downloadUsqueCore());
+    } catch (err: unknown) {
+      setUsqueError(String(err));
+    } finally {
+      setDownloadingUsque(false);
     }
   };
 
@@ -106,7 +146,7 @@ export function CoreManagerView({
     const clean = path.trim();
     if (!clean) return;
     setLocalBusy(engineId);
-    setCustomCoreErr((prev) => ({ ...prev, [engineId]: "" }));
+    setCoreErrs((prev) => ({ ...prev, [engineId]: "" }));
     try {
       const info = await setLocalCoreBinary(engineId, clean);
       if (engineId === "xray-patterniha") {
@@ -120,8 +160,9 @@ export function CoreManagerView({
         setCustomCoreInfo((prev) => ({ ...prev, [engineId]: info }));
       }
       setLocalPaths((prev) => ({ ...prev, [engineId]: "" }));
+      setExpandedLocal((prev) => ({ ...prev, [engineId]: false }));
     } catch (err: unknown) {
-      setCustomCoreErr((prev) => ({ ...prev, [engineId]: String(err) }));
+      setCoreErrs((prev) => ({ ...prev, [engineId]: String(err) }));
     } finally {
       setLocalBusy(null);
     }
@@ -142,7 +183,7 @@ export function CoreManagerView({
         setCustomCoreInfo((prev) => ({ ...prev, [engineId]: null }));
       }
     } catch (err: unknown) {
-      setCustomCoreErr((prev) => ({ ...prev, [engineId]: String(err) }));
+      setCoreErrs((prev) => ({ ...prev, [engineId]: String(err) }));
     } finally {
       setLocalBusy(null);
     }
@@ -169,63 +210,6 @@ export function CoreManagerView({
       unlisten?.();
     };
   });
-
-  const renderLocalImportBar = (engineId: string, installed: boolean) => (
-    <div
-      className="mt-1 flex flex-wrap items-center gap-1.5 border-t pt-2.5"
-      style={{ borderColor: "var(--border-subtle)" }}
-      onMouseEnter={() => setDropTargetCore(engineId)}
-    >
-      <input
-        type="text"
-        placeholder={
-          lang === "fa"
-            ? "مسیر فایل هسته یا کشیدن و رها کردن (Drag & Drop)..."
-            : "Local binary path or Drag & Drop file..."
-        }
-        className="pf-input font-mono-num min-w-[180px] flex-1 text-[11px]"
-        value={localPaths[engineId] ?? ""}
-        onFocus={() => setDropTargetCore(engineId)}
-        onChange={(e) => setLocalPaths((prev) => ({ ...prev, [engineId]: e.target.value }))}
-      />
-      <button
-        type="button"
-        disabled={localBusy === engineId || !(localPaths[engineId] ?? "").trim()}
-        onClick={() => void applyLocalBinary(engineId, localPaths[engineId] ?? "")}
-        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-40"
-        style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
-      >
-        <FolderOpen className="h-3.5 w-3.5" />
-        <span>{lang === "fa" ? "نصب دستی" : "Use File"}</span>
-      </button>
-      {installed && (
-        <button
-          type="button"
-          disabled={localBusy === engineId}
-          onClick={() => void handleRemoveCore(engineId)}
-          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium cursor-pointer"
-          style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
-          title={lang === "fa" ? "حذف هسته" : "Remove"}
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      )}
-    </div>
-  );
-
-  const handleDownloadUsque = async () => {
-    setDownloadingUsque(true);
-    setUsqueError(null);
-    try {
-      setUsqueInfo(await downloadUsqueCore());
-    } catch (err: unknown) {
-      setUsqueError(String(err));
-    } finally {
-      setDownloadingUsque(false);
-    }
-  };
-  const [confirmClearRaw, setConfirmClearRaw] = useState(false);
-  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const updateCore = (patch: Partial<ScanSettings["core"]>) =>
     onChange({ ...settings, core: { ...settings.core, ...patch } });
@@ -270,429 +254,480 @@ export function CoreManagerView({
 
   const hasRaw = Boolean(settings.core.raw_outbound_json?.trim());
 
+  const coreRows: CoreRowModel[] = [
+    {
+      engineId: "xray-patterniha",
+      name: "Xray-core",
+      badge: "patterniha/Xray-core",
+      description: isFa
+        ? "هسته اصلی تست واقعی VLESS / VMess / Trojan / WireGuard و FinalMask."
+        : "Primary engine for VLESS, VMess, Trojan, WireGuard & FinalMask verification.",
+      info: coreInfo,
+      downloading: downloadingCore,
+      error: coreErrs["xray-patterniha"] || null,
+      onDownload: onDownloadCore,
+    },
+    {
+      engineId: "usque",
+      name: "usque",
+      badge: "MASQUE H3/H2",
+      description: isFa
+        ? "هسته متن‌باز Cloudflare WARP MASQUE (RFC 9484 CONNECT-IP)."
+        : "Open-source Cloudflare WARP MASQUE (RFC 9484 CONNECT-IP) core.",
+      info: usqueInfo,
+      downloading: downloadingUsque,
+      error: usqueError || coreErrs["usque"] || null,
+      onDownload: () => void handleDownloadUsque(),
+    },
+    ...pluginCores.map((core) => ({
+      engineId: core.engine_id,
+      name: core.name[lang] || core.name.en,
+      badge: core.github_repo,
+      description: core.description[lang] || core.description.en,
+      info: customCoreInfo[core.engine_id] ?? null,
+      downloading: downloadingCustom === core.engine_id,
+      error: coreErrs[core.engine_id] || null,
+      onDownload: () => void handleDownloadCustomCore(core.engine_id),
+    })),
+  ];
+
+  const installedCount = coreRows.filter((c) => Boolean(c.info)).length;
+
   return (
-    <div className="pf-scroll flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-base font-semibold">{t(lang, "coreManagerTitle")}</h1>
-        <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-          {t(lang, "coreManagerDesc")}
-        </p>
-      </div>
+    <div className="pf-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-0.5">
+          <h1 className="text-base font-semibold">{t(lang, "coreManagerTitle")}</h1>
+          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            {t(lang, "coreManagerDesc")}
+          </p>
+        </div>
 
-      <section
-        onMouseEnter={() => setDropTargetCore("xray-patterniha")}
-        className="flex flex-col gap-3 rounded-2xl p-4"
-        style={{
-          background: "var(--bg-panel)",
-          border: `1px solid ${dropTargetCore === "xray-patterniha" ? "var(--accent)" : "var(--border-subtle)"}`,
-        }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <div className="flex items-center gap-2">
-              <Shield className="h-4 w-4" style={{ color: "var(--accent)" }} />
-              <span className="text-sm font-semibold">patterniha/Xray-core</span>
-              {coreInfo ? (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                  style={{ background: "var(--success-soft)", color: "var(--success)" }}
-                >
-                  <CheckCircle2 className="h-3 w-3" />
-                  {coreInfo.tag}
-                </span>
-              ) : (
-                <span
-                  className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                  style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
-                >
-                  {t(lang, "coreMissing")}
-                </span>
-              )}
-            </div>
-            {coreInfo && (
-              <div className="flex flex-col gap-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                <span className="font-mono-num truncate">
-                  {t(lang, "binaryPathLabel")}: {coreInfo.binary_path}
-                </span>
-                <span className="font-mono-num truncate">
-                  {t(lang, "sha256Label")}: {coreInfo.sha256}
-                </span>
-              </div>
-            )}
-            {customCoreErr["xray-patterniha"] && (
-              <span className="font-mono-num text-[11px]" style={{ color: "var(--danger)" }}>
-                {customCoreErr["xray-patterniha"]}
-              </span>
-            )}
-          </div>
-
+        <div
+          className="flex gap-1 rounded-xl p-1"
+          style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+        >
           <button
             type="button"
-            disabled={downloadingCore}
-            onClick={onDownloadCore}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-60"
-            style={{ background: "var(--accent)" }}
+            onClick={() => setTab("binaries")}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+            style={{
+              background: tab === "binaries" ? "var(--accent-soft)" : "transparent",
+              color: tab === "binaries" ? "var(--accent)" : "var(--text-secondary)",
+            }}
           >
-            {downloadingCore ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Download className="h-3.5 w-3.5" />
-            )}
+            <Cpu className="h-3.5 w-3.5" />
             <span>
-              {downloadingCore
-                ? t(lang, "downloadingCore")
-                : coreInfo
-                  ? lang === "fa"
-                    ? "بروزرسانی Xray-core"
-                    : "Update Xray-core"
-                  : t(lang, "downloadCore")}
+              {isFa ? `هسته‌ها (${installedCount}/${coreRows.length})` : `Cores (${installedCount}/${coreRows.length})`}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("editor")}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+            style={{
+              background: tab === "editor" ? "var(--accent-soft)" : "transparent",
+              color: tab === "editor" ? "var(--accent)" : "var(--text-secondary)",
+            }}
+          >
+            <Code2 className="h-3.5 w-3.5" />
+            <span>{isFa ? "ویرایشگر Xray JSON" : "Xray Outbound Editor"}</span>
           </button>
         </div>
-        {renderLocalImportBar("xray-patterniha", Boolean(coreInfo))}
-      </section>
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section
-          className="flex flex-col justify-between gap-3 rounded-2xl p-4"
-          style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
-        >
-          <div className="flex flex-col gap-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Shield className="h-4 w-4" style={{ color: "var(--accent)" }} />
-              <span className="text-sm font-semibold">Diniboy1123/usque</span>
-              <span
-                className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-                style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-              >
-                MASQUE H3/H2
-              </span>
-              {usqueInfo ? (
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                  style={{ background: "var(--success-soft)", color: "var(--success)" }}
-                >
-                  <CheckCircle2 className="h-3 w-3" />
-                  {usqueInfo.tag}
-                </span>
-              ) : (
-                <span
-                  className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                  style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
-                >
-                  {t(lang, "coreMissing")}
-                </span>
-              )}
-            </div>
-            <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-              {lang === "fa"
-                ? "هسته متن‌باز Cloudflare WARP MASQUE (RFC 9484 CONNECT-IP) با دانلود مستقیم از گیت‌هاب و تأیید SHA-256."
-                : "Open-source Cloudflare WARP MASQUE (RFC 9484 CONNECT-IP) core with SHA-256 verification."}
-            </p>
-            {usqueInfo && (
-              <div className="flex flex-col gap-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                <span className="font-mono-num truncate">
-                  {t(lang, "binaryPathLabel")}: {usqueInfo.binary_path}
-                </span>
-                <span className="font-mono-num truncate">
-                  {t(lang, "sha256Label")}: {usqueInfo.sha256}
-                </span>
-              </div>
-            )}
-            {(usqueError || customCoreErr["usque"]) && (
-              <span className="font-mono-num text-[11px]" style={{ color: "var(--danger)" }}>
-                {usqueError || customCoreErr["usque"]}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            disabled={downloadingUsque}
-            onClick={() => void handleDownloadUsque()}
-            className="inline-flex w-fit items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-60"
-            style={{ background: "var(--accent)" }}
-          >
-            {downloadingUsque ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Download className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {downloadingUsque
-                ? t(lang, "downloadingCore")
-                : usqueInfo
-                  ? lang === "fa"
-                    ? "بروزرسانی usque"
-                    : "Update usque"
-                  : lang === "fa"
-                    ? "دانلود usque"
-                    : "Download usque"}
-            </span>
-          </button>
-          {renderLocalImportBar("usque", Boolean(usqueInfo))}
-        </section>
-
-        <section
-          className="flex flex-col gap-2 rounded-2xl p-4"
-          style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <Shield className="h-4 w-4" style={{ color: "var(--success)" }} />
-            <span className="text-sm font-semibold">AmneziaWG / WireGuard</span>
-            <span
-              className="rounded-full px-2 py-0.5 text-[10px] font-medium"
-              style={{ background: "var(--success-soft)", color: "var(--success)" }}
-            >
-              {lang === "fa" ? "داخلی (Rust)" : "Built-in (Rust)"}
-            </span>
-          </div>
-          <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-            {lang === "fa"
-              ? "مخزن amneziawg-go باینری از پیش‌ساخته‌شده روی GitHub منتشر نمی‌کند. اسکن سریع UDP و ارسال پکت‌های AmneziaWG (Jc/Jmin/Jmax و I1-I5) و تولید کلید X25519 همگی به‌صورت داخلی در Rust اجرا می‌شوند و برای WireGuard استاندارد نیز از همین Xray-core استفاده می‌شود."
-              : "amneziawg-go publishes no prebuilt GitHub releases. ProbeForge runs WireGuard/AmneziaWG decoy & CPS (I1-I5) probing and X25519 keygen natively in pure Rust, and uses Xray-core for stock WireGuard tunnels."}
-          </p>
-        </section>
       </div>
 
-      {pluginCores.length > 0 && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {pluginCores.map((core) => {
-            const info = customCoreInfo[core.engine_id] ?? null;
-            const busy = downloadingCustom === core.engine_id;
-            const err = customCoreErr[core.engine_id];
-            return (
-              <section
-                key={core.engine_id}
-                className="flex flex-col justify-between gap-3 rounded-2xl p-4"
-                style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
-              >
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Shield className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                    <span className="text-sm font-semibold">
-                      {core.name[lang] || core.name.en}
+      {tab === "binaries" && (
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-2">
+            {coreRows.map((row) => {
+              const showLocal = Boolean(expandedLocal[row.engineId]);
+              const showDetails = Boolean(expandedDetails[row.engineId]);
+              const busyLocal = localBusy === row.engineId;
+              return (
+                <section
+                  key={row.engineId}
+                  onMouseEnter={() => setDropTargetCore(row.engineId)}
+                  className="flex flex-col gap-2.5 rounded-2xl p-3.5 transition-colors"
+                  style={{
+                    background: "var(--bg-panel)",
+                    border: `1px solid ${dropTargetCore === row.engineId ? "var(--border-strong)" : "var(--border-subtle)"}`,
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <Shield className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                      <span className="text-sm font-semibold">{row.name}</span>
+                      <span
+                        className="font-mono-num rounded-full px-2 py-0.5 text-[10px]"
+                        style={{ background: "var(--bg-elevated)", color: "var(--text-muted)" }}
+                      >
+                        {row.badge}
+                      </span>
+                      {row.info ? (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          style={{ background: "var(--success-soft)", color: "var(--success)" }}
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          {row.info.tag}
+                        </span>
+                      ) : (
+                        <span
+                          className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                          style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
+                        >
+                          {t(lang, "coreMissing")}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={row.downloading}
+                        onClick={row.onDownload}
+                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-60"
+                        style={{ background: "var(--accent)" }}
+                      >
+                        {row.downloading ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Download className="h-3 w-3" />
+                        )}
+                        <span>
+                          {row.downloading
+                            ? "…"
+                            : row.info
+                              ? isFa
+                                ? "بروزرسانی"
+                                : "Update"
+                              : isFa
+                                ? "دانلود"
+                                : "Download"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedLocal((prev) => ({
+                            ...prev,
+                            [row.engineId]: !showLocal,
+                          }))
+                        }
+                        title={isFa ? "نصب دستی / Drag & Drop" : "Local binary / Drag & Drop"}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium cursor-pointer"
+                        style={{
+                          background: showLocal ? "var(--accent-soft)" : "var(--bg-elevated)",
+                          color: showLocal ? "var(--accent)" : "var(--text-secondary)",
+                        }}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>{isFa ? "دستی" : "Local"}</span>
+                      </button>
+                      {row.info && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedDetails((prev) => ({
+                                ...prev,
+                                [row.engineId]: !showDetails,
+                              }))
+                            }
+                            title="SHA-256 & Path"
+                            className="rounded-lg p-1.5 cursor-pointer"
+                            style={{
+                              background: showDetails ? "var(--accent-soft)" : "var(--bg-elevated)",
+                              color: showDetails ? "var(--accent)" : "var(--text-muted)",
+                            }}
+                          >
+                            <Info className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyLocal}
+                            onClick={() => void handleRemoveCore(row.engineId)}
+                            title={isFa ? "حذف هسته" : "Remove"}
+                            className="rounded-lg p-1.5 cursor-pointer"
+                            style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="truncate text-[11px]" style={{ color: "var(--text-secondary)" }} title={row.description}>
+                    {row.description}
+                  </p>
+
+                  {row.error && (
+                    <span className="font-mono-num break-all text-[11px]" style={{ color: "var(--danger)" }}>
+                      {row.error}
                     </span>
-                    <span
-                      className="font-mono-num rounded-full px-2 py-0.5 text-[10px]"
+                  )}
+
+                  {showDetails && row.info && (
+                    <div
+                      className="flex flex-col gap-1 rounded-xl p-2.5 text-[11px]"
                       style={{ background: "var(--bg-elevated)", color: "var(--text-muted)" }}
                     >
-                      {core.github_repo}
-                    </span>
-                    {info ? (
-                      <span
-                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                        style={{ background: "var(--success-soft)", color: "var(--success)" }}
-                      >
-                        <CheckCircle2 className="h-3 w-3" />
-                        {info.tag}
-                      </span>
-                    ) : (
-                      <span
-                        className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                        style={{ background: "var(--warning-soft)", color: "var(--warning)" }}
-                      >
-                        {t(lang, "coreMissing")}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                    {core.description[lang] || core.description.en}
-                  </p>
-                  {info && (
-                    <div className="flex flex-col gap-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      <span className="font-mono-num truncate">
-                        {t(lang, "binaryPathLabel")}: {info.binary_path}
-                      </span>
-                      <span className="font-mono-num truncate">
-                        {t(lang, "sha256Label")}: {info.sha256}
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono-num truncate" title={row.info.binary_path}>
+                          {t(lang, "binaryPathLabel")}: {row.info.binary_path}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void copy(row.info?.binary_path ?? "", `p:${row.engineId}`)}
+                          className="shrink-0 cursor-pointer"
+                        >
+                          {copiedKey === `p:${row.engineId}` ? (
+                            <Check className="h-3 w-3" style={{ color: "var(--success)" }} />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono-num truncate" title={row.info.sha256}>
+                          {t(lang, "sha256Label")}: {row.info.sha256}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void copy(row.info?.sha256 ?? "", `s:${row.engineId}`)}
+                          className="shrink-0 cursor-pointer"
+                        >
+                          {copiedKey === `s:${row.engineId}` ? (
+                            <Check className="h-3 w-3" style={{ color: "var(--success)" }} />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                   )}
-                  {err && (
-                    <span className="font-mono-num text-[11px]" style={{ color: "var(--danger)" }}>
-                      {err}
-                    </span>
+
+                  {showLocal && (
+                    <div
+                      className="flex items-center gap-1.5 border-t pt-2"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      <input
+                        type="text"
+                        placeholder={
+                          isFa
+                            ? "مسیر فایل هسته یا Drag & Drop روی کارت..."
+                            : "Binary path or Drag & Drop onto card..."
+                        }
+                        className="pf-input font-mono-num min-w-0 flex-1 text-[11px]"
+                        value={localPaths[row.engineId] ?? ""}
+                        onFocus={() => setDropTargetCore(row.engineId)}
+                        onChange={(e) =>
+                          setLocalPaths((prev) => ({ ...prev, [row.engineId]: e.target.value }))
+                        }
+                      />
+                      <button
+                        type="button"
+                        disabled={busyLocal || !(localPaths[row.engineId] ?? "").trim()}
+                        onClick={() => void applyLocalBinary(row.engineId, localPaths[row.engineId] ?? "")}
+                        className="shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40"
+                        style={{ background: "var(--accent)" }}
+                      >
+                        {isFa ? "ثبت" : "Install"}
+                      </button>
+                    </div>
                   )}
-                </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleDownloadCustomCore(core.engine_id)}
-                  className="inline-flex w-fit items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-60"
-                  style={{ background: "var(--accent)" }}
-                >
-                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                  <span>
-                    {busy
-                      ? t(lang, "downloadingCore")
-                      : info
-                        ? lang === "fa"
-                          ? "بروزرسانی"
-                          : "Update"
-                        : lang === "fa"
-                          ? "دانلود"
-                          : "Download"}
-                  </span>
-                </button>
-                {renderLocalImportBar(core.engine_id, Boolean(info))}
-              </section>
-            );
-          })}
-        </div>
-      )}
-
-      <section
-        className="flex flex-col gap-3 rounded-2xl p-4"
-        style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-semibold">{t(lang, "testUri")}</span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const text = await navigator.clipboard.readText();
-                  if (text.trim()) updateCore({ test_uri: text.trim() });
-                } catch {
-                  // Ignore clipboard permission errors.
-                }
-              }}
-              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
-              style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
-            >
-              <ClipboardPaste className="h-3.5 w-3.5" />
-              <span>{lang === "fa" ? "پیست" : "Paste"}</span>
-            </button>
-            <button
-              type="button"
-              disabled={!settings.core.test_uri}
-              onClick={() => updateCore({ test_uri: null })}
-              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
-              style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>{lang === "fa" ? "پاک" : "Clear"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleConvertUri}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
-              style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
-            >
-              <Code2 className="h-3.5 w-3.5" />
-              <span>{t(lang, "convertUriToJson")}</span>
-            </button>
+                </section>
+              );
+            })}
           </div>
-        </div>
-        <textarea
-          rows={5}
-          placeholder="vless://... | vmess://... | trojan://..."
-          className="pf-input pf-scroll font-mono-num resize-y text-[11px] leading-relaxed"
-          value={settings.core.test_uri ?? ""}
-          onChange={(e) => updateCore({ test_uri: e.target.value || null })}
-        />
 
-        <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold">{t(lang, "rawJsonLabel")}</span>
-            {hasRaw && (
+          <section
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3"
+            style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Shield className="h-4 w-4" style={{ color: "var(--success)" }} />
+              <span className="text-xs font-semibold">AmneziaWG / WireGuard & DNS Codecs</span>
               <span
                 className="rounded-full px-2 py-0.5 text-[10px] font-medium"
                 style={{ background: "var(--success-soft)", color: "var(--success)" }}
               >
-                {t(lang, "rawJsonActive")}
+                {isFa ? "داخلی (Rust)" : "Built-in (Rust)"}
               </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const text = await navigator.clipboard.readText();
-                  if (text.trim()) updateCore({ raw_outbound_json: text.trim() });
-                } catch {
-                  // Ignore clipboard permission errors.
-                }
-              }}
-              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
-              style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
-            >
-              <ClipboardPaste className="h-3.5 w-3.5" />
-              <span>{lang === "fa" ? "پیست" : "Paste"}</span>
-            </button>
-            {hasRaw && (
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[10px]" style={{ color: "var(--text-muted)" }}>
+              {["Noise_IKpsk2", "I1–I5 CPS", "Auto-Tuner", "RFC 1035 / EDNS0", "DoT / DoH / QUIC"].map(
+                (cap) => (
+                  <span
+                    key={cap}
+                    className="font-mono-num rounded-md px-2 py-0.5"
+                    style={{ background: "var(--bg-elevated)" }}
+                  >
+                    {cap}
+                  </span>
+                ),
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {tab === "editor" && (
+        <section
+          className="flex flex-col gap-3 rounded-2xl p-4"
+          style={{ background: "var(--bg-panel)", border: "1px solid var(--border-subtle)" }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold">{t(lang, "testUri")}</span>
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setConfirmClearRaw(true)}
+                onClick={async () => {
+                  try {
+                    const text = await navigator.clipboard.readText();
+                    if (text.trim()) updateCore({ test_uri: text.trim() });
+                  } catch {
+                    // Ignore clipboard permission errors.
+                  }
+                }}
                 className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+                style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                <span>{isFa ? "پیست" : "Paste"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!settings.core.test_uri}
+                onClick={() => updateCore({ test_uri: null })}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
                 style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
               >
-                <RotateCcw className="h-3 w-3" />
-                <span>{t(lang, "clearRawJson")}</span>
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{isFa ? "پاک" : "Clear"}</span>
               </button>
-            )}
-            <button
-              type="button"
-              disabled={validating}
-              onClick={handleValidate}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
-              style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
-            >
-              {validating ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FlaskConical className="h-3.5 w-3.5" />
+              <button
+                type="button"
+                onClick={handleConvertUri}
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+                style={{ background: "var(--accent-soft)", color: "var(--accent)" }}
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                <span>{t(lang, "convertUriToJson")}</span>
+              </button>
+            </div>
+          </div>
+          <textarea
+            rows={4}
+            placeholder="vless://... | vmess://... | trojan://..."
+            className="pf-input pf-scroll font-mono-num resize-y text-[11px] leading-relaxed"
+            value={settings.core.test_uri ?? ""}
+            onChange={(e) => updateCore({ test_uri: e.target.value || null })}
+          />
+
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold">{t(lang, "rawJsonLabel")}</span>
+              {hasRaw && (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                  style={{ background: "var(--success-soft)", color: "var(--success)" }}
+                >
+                  {t(lang, "rawJsonActive")}
+                </span>
               )}
-              <span>{validating ? t(lang, "validating") : t(lang, "validateWithCore")}</span>
-            </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const text = await navigator.clipboard.readText();
+                    if (text.trim()) updateCore({ raw_outbound_json: text.trim() });
+                  } catch {
+                    // Ignore clipboard permission errors.
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+                style={{ background: "var(--bg-elevated)", color: "var(--text-secondary)" }}
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                <span>{isFa ? "پیست" : "Paste"}</span>
+              </button>
+              {hasRaw && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearRaw(true)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+                  style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>{t(lang, "clearRawJson")}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={validating}
+                onClick={handleValidate}
+                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
+                style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
+              >
+                {validating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FlaskConical className="h-3.5 w-3.5" />
+                )}
+                <span>{validating ? t(lang, "validating") : t(lang, "validateWithCore")}</span>
+              </button>
+            </div>
           </div>
-        </div>
 
-        <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-          {t(lang, "rawJsonHint")}
-        </p>
+          <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            {t(lang, "rawJsonHint")}
+          </p>
 
-        <textarea
-          rows={14}
-          spellCheck={false}
-          placeholder={`{\n  "protocol": "vless",\n  "settings": { "vnext": [{ "address": "example.com", "port": 443, "users": [] }] },\n  "streamSettings": { "network": "ws", "security": "tls", "finalmask": {} }\n}`}
-          className="pf-input pf-scroll font-mono-num resize-y text-[11px] leading-relaxed"
-          value={settings.core.raw_outbound_json ?? ""}
-          onChange={(e) => updateCore({ raw_outbound_json: e.target.value || null })}
-        />
+          <textarea
+            rows={14}
+            spellCheck={false}
+            placeholder={`{\n  "protocol": "vless",\n  "settings": { "vnext": [{ "address": "example.com", "port": 443, "users": [] }] },\n  "streamSettings": { "network": "ws", "security": "tls", "finalmask": {} }\n}`}
+            className="pf-input pf-scroll font-mono-num resize-y text-[11px] leading-relaxed"
+            value={settings.core.raw_outbound_json ?? ""}
+            onChange={(e) => updateCore({ raw_outbound_json: e.target.value || null })}
+          />
 
-        {feedback && (
-          <div
-            className="flex items-start gap-2 rounded-xl p-3 text-xs"
-            style={{
-              background: feedback.ok ? "var(--success-soft)" : "var(--danger-soft)",
-              color: feedback.ok ? "var(--success)" : "var(--danger)",
-            }}
-          >
-            {feedback.ok ? (
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            )}
-            <pre className="font-mono-num whitespace-pre-wrap break-all text-[11px]">
-              {feedback.text}
-            </pre>
-          </div>
-        )}
-      </section>
+          {feedback && (
+            <div
+              className="flex items-start gap-2 rounded-xl p-3 text-xs"
+              style={{
+                background: feedback.ok ? "var(--success-soft)" : "var(--danger-soft)",
+                color: feedback.ok ? "var(--success)" : "var(--danger)",
+              }}
+            >
+              {feedback.ok ? (
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              )}
+              <pre className="font-mono-num whitespace-pre-wrap break-all text-[11px]">
+                {feedback.text}
+              </pre>
+            </div>
+          )}
+        </section>
+      )}
 
       <ConfirmModal
         open={confirmClearRaw}
         lang={lang}
-        title={lang === "fa" ? "پاک کردن Raw Outbound JSON؟" : "Clear Raw Outbound JSON?"}
+        title={isFa ? "پاک کردن Raw Outbound JSON؟" : "Clear Raw Outbound JSON?"}
         message={
-          lang === "fa"
+          isFa
             ? "ویرایش‌های دستی JSON حذف می‌شوند و برنامه دوباره از لینک URI استفاده می‌کند."
             : "Your custom outbound JSON will be cleared and ProbeForge will switch back to URI mode."
         }
-        confirmLabel={lang === "fa" ? "پاک کردن" : "Clear"}
+        confirmLabel={isFa ? "پاک کردن" : "Clear"}
         onConfirm={() => {
           updateCore({ raw_outbound_json: null });
           setFeedback(null);

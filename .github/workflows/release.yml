@@ -23,6 +23,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      release_id: ${{ steps.meta.outputs.release_id }}
     steps:
       - name: Checkout repository with full tag history
         uses: actions/checkout@v5
@@ -57,6 +58,8 @@ jobs:
           else
             gh release create "$TAG" $PRE_FLAG --verify-tag --title "ProbeForge ${TAG}" --notes-file release_notes.md
           fi
+          REL_ID=$(gh release view "$TAG" --json databaseId -q .databaseId)
+          echo "release_id=$REL_ID" >> "$GITHUB_OUTPUT"
 
   publish-tauri:
     needs: prepare-release
@@ -164,10 +167,7 @@ jobs:
           PROBEFORGE_VERSION: ${{ needs.prepare-release.outputs.tag }}
         with:
           projectPath: crates/nf-desktop
-          tagName: ${{ needs.prepare-release.outputs.tag }}
-          releaseName: "ProbeForge ${{ needs.prepare-release.outputs.tag }}"
-          releaseDraft: false
-          prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
           includeUpdaterJson: false
           args: ${{ matrix.args }}
 
